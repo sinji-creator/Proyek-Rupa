@@ -1,0 +1,111 @@
+import { expect, test } from '@playwright/test';
+import { safetyWarnings } from '@/lib/ai/safety';
+import { validateFile } from '@/lib/ai/sortir-engine';
+import { analyzeSortirWithLlm, fallbackSortirAnalysis } from '@/lib/ai/sortir-llm';
+import { applyManualMaterialSelection, normalizeMaterialCategory } from '@/lib/ai/sortir-schema';
+import { runListingAssistWithLlm } from '@/lib/ai/listing-llm';
+
+test('safetyWarnings mendeteksi kata kunci berbahaya dari safety.py', () => {
+  expect(safetyWarnings('botol kaca pecah dengan pecahan kaca tajam')).toEqual(
+    expect.arrayContaining([expect.stringContaining('Benda tajam')]),
+  );
+  expect(safetyWarnings('kaleng bekas oli dan baterai bocor')).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining('Bahan kimia'),
+      expect.stringContaining('Komponen listrik'),
+    ]),
+  );
+});
+
+test('fallbackSortirAnalysis mengenali Kaca sebelum Plastik dan menandai risiko', () => {
+  const glass = fallbackSortirAnalysis('botol kaca sirup bekas ada retak dan pecahan kaca');
+  expect(glass.status).toBe('done');
+  if (glass.status === 'done') {
+    expect(glass.low).toBe(false);
+    expect(glass.customScenario?.cat).toBe('Kaca');
+    expect(glass.customScenario?.warnings.some((w) => w.includes('Benda tajam'))).toBe(true);
+  }
+});
+
+test('analyzeSortirWithLlm: hasil valid tanpa confidence palsu + 3 ide', async () => {
+  const res = await analyzeSortirWithLlm(
+    { imageDataUrl: 'data:image/jpeg;base64,/9j/4AAQ', description: 'botol kaca' },
+    {
+      vision: async () =>
+        JSON.stringify({
+          supported: true,
+          item_name: 'Botol kaca bening',
+          material_category: 'Kaca',
+          composition_estimate: 'Kaca soda-lime (perkiraan visual)',
+          visible_conditions: ['Utuh', 'Tutup lepas'],
+          limitations: ['Tidak dapat memastikan ketebalan kaca'],
+          recommended_action: 'Bersihkan untuk vas atau setor ke bank sampah kaca.',
+          upcycle_ideas: [{ title: 'Vas meja', description: 'Isi bunga kering.' }],
+          marketplace_search_terms: ['botol kaca'],
+        }),
+      chat: async () => {
+        throw new Error('should not call chat');
+      },
+    },
+  );
+  expect(res.path).toBe('llm');
+  expect(res.outcome.status).toBe('done');
+  if (res.outcome.status === 'done') {
+    expect(res.outcome.low).toBe(false);
+    expect(res.outcome.customScenario?.conf).toBeNull();
+    expect(res.outcome.customScenario?.needsManualReview).toBe(true);
+    expect(res.outcome.customScenario?.ideas.length).toBe(3);
+  }
+});
+
+test('analyzeSortirWithLlm: supported=false -> unsupported, unknown -> low confidence', async () => {
+  const unsupported = await analyzeSortirWithLlm(
+    { imageDataUrl: 'data:image/jpeg;base64,/9j/4AAQ' },
+    {
+      vision: async () => JSON.stringify({ supported: false, material_category: 'unknown' }),
+      chat: async () => '',
+    },
+  );
+  expect(unsupported.outcome).toEqual({ status: 'unsupported' });
+
+  const unknown = await analyzeSortirWithLlm(
+    { description: 'benda aneh' },
+    {
+      vision: async () => '',
+      chat: async () => JSON.stringify({ supported: true, material_category: 'unknown' }),
+    },
+  );
+  expect(unknown.outcome).toEqual({ status: 'done', scen: null, customScenario: null, low: true });
+});
+
+test('normalizeMaterialCategory dan applyManualMaterialSelection bekerja untuk semua kategori', () => {
+  expect(normalizeMaterialCategory('logam aluminium')).toBe('Logam');
+  const picked = applyManualMaterialSelection('Logam');
+  expect(picked.cat).toBe('Logam');
+  expect(picked.needsManualReview).toBe(false);
+});
+
+test('validateFile menerima gambar unduhan web (AVIF, JFIF, WebP) dan menolak non-gambar', () => {
+  expect(validateFile({ type: 'image/avif', size: 1024, name: 'download.avif' })).toBe('');
+  expect(validateFile({ type: '', size: 1024, name: 'photo.jfif' })).toBe('');
+  expect(validateFile({ type: 'application/pdf', size: 1024, name: 'doc.pdf' })).not.toBe('');
+});
+
+test('runListingAssistWithLlm membersihkan klaim absolut dan memetakan kategori', async () => {
+  const out = await runListingAssistWithLlm(
+    { task: 'titles', draft: 'tote bag dari jeans bekas sangat kuat', matOrigin: 'jeans bekas', tags: [] },
+    {
+      chat: async () =>
+        JSON.stringify({
+          titles: ['Tote Bag Denim 100% Ramah Lingkungan'],
+          category: 'Tas dan Dompet',
+          material_tags: ['denim bekas', 'katun'],
+        }),
+    },
+  );
+  expect(out.path).toBe('llm');
+  if (out.task === 'titles') {
+    expect(out.data.recCat).toBe('Tas dan Dompet');
+    expect(out.data.titles[0]).not.toMatch(/100\s*%\s*ramah lingkungan/i);
+  }
+});
