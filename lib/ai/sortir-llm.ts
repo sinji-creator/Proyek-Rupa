@@ -23,6 +23,7 @@ export interface SortirDeps {
 
 /** Prompt AI Sortir Barang — diadaptasi langsung dari `sortir.py` dan `ai_features.py`. */
 export const SORTIR_PROMPT = `Anda adalah AI Sortir Barang untuk RUPA.
+Periksa foto dengan teliti: amati kilau permukaan, ketebalan dinding, garis patahan/retakan (misalnya pecahan kaca bening vs plastik tipis/akrilik), tekstur serat kain, serat kayu, karat/pantulan logam, dan kondisi keausan.
 Perkirakan material hanya dari bukti yang terlihat pada foto atau deskripsi pengguna.
 Jangan mengarang komposisi kimia, jenis polimer, persentase serat, atau keamanan barang.
 Jangan keluarkan angka confidence atau persentase keyakinan.
@@ -35,7 +36,7 @@ Tekstil, Plastik, Kertas, Kaca, Logam, Kayu, Karet, Lainnya / Campuran, unknown
 Keluarkan JSON valid dengan struktur persis berikut:
 {
   "supported": true,
-  "item_name": "nama barang singkat dalam bahasa Indonesia",
+  "item_name": "nama barang singkat dalam bahasa Indonesia (mis. gelas kaca pecah, botol plastik, celana denim)",
   "material_category": "salah satu kategori di atas",
   "composition_estimate": "perkiraan singkat atau ketidakpastiannya",
   "visible_conditions": ["kondisi terlihat 1", "kondisi terlihat 2"],
@@ -51,7 +52,8 @@ Keluarkan JSON valid dengan struktur persis berikut:
 
 Aturan:
 - Gunakan Bahasa Indonesia sederhana dan jujur.
-- Berikan tepat tiga ide upcycle yang relevan dengan barang/material tersebut.
+- Jika terlihat pecahan tajam, retak, atau barang rusak, sebutkan kondisi tersebut di visible_conditions dan utamakan langkah aman di recommended_action.
+- Berikan tepat tiga ide upcycle atau pengolahan ulang yang realistis untuk kondisi barang tersebut.
 - Pisahkan fakta yang terlihat dari perkiraan, dan jangan menganggap barang aman tanpa pemeriksaan langsung.`;
 
 const FALLBACK_RULES: { re: RegExp; material: string; label: string; action: string }[] = [

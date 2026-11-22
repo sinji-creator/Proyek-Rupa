@@ -230,6 +230,30 @@ def _collect_logits(model: nn.Module, loader: DataLoader, device: str):
     return torch.cat(logits_list), torch.cat(target_list)
 
 
+def build_backbone(name: str, num_classes: int, pretrained: bool = True) -> tuple[nn.Module, str]:
+    key = (name or "efficientnet_v2_s").strip().lower()
+    if key == "efficientnet_b0":
+        m = models.efficientnet_b0(weights=models.EfficientNet_B0_Weights.DEFAULT if pretrained else None)
+        m.classifier[1] = nn.Linear(m.classifier[1].in_features, num_classes)
+        return m, "efficientnet_b0"
+    if key == "convnext_tiny":
+        m = models.convnext_tiny(weights=models.ConvNeXt_Tiny_Weights.DEFAULT if pretrained else None)
+        m.classifier[2] = nn.Linear(m.classifier[2].in_features, num_classes)
+        return m, "convnext_tiny"
+    if key == "resnet50":
+        m = models.resnet50(weights=models.ResNet50_Weights.DEFAULT if pretrained else None)
+        m.fc = nn.Linear(m.fc.in_features, num_classes)
+        return m, "resnet50"
+    if key == "mobilenet_v3_large":
+        m = models.mobilenet_v3_large(weights=models.MobileNet_V3_Large_Weights.DEFAULT if pretrained else None)
+        m.classifier[3] = nn.Linear(m.classifier[3].in_features, num_classes)
+        return m, "mobilenet_v3_large"
+    # Default: EfficientNetV2-S (Tan & Le, ICML 2021) — akurasi tertinggi untuk klasifikasi material/limbah
+    m = models.efficientnet_v2_s(weights=models.EfficientNet_V2_S_Weights.DEFAULT if pretrained else None)
+    m.classifier[1] = nn.Linear(m.classifier[1].in_features, num_classes)
+    return m, "efficientnet_v2_s"
+
+
 def phase_4_modeling(
     train_loader: DataLoader,
     val_loader: DataLoader,
@@ -237,10 +261,10 @@ def phase_4_modeling(
     class_weights: torch.Tensor,
     epochs: int = 12,
     patience: int = 4,
+    backbone: str | None = None,
 ):
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    model = models.efficientnet_b0(weights=models.EfficientNet_B0_Weights.DEFAULT)
-    model.classifier[1] = nn.Linear(model.classifier[1].in_features, len(labels))
+    model, backbone_name = build_backbone(backbone or settings.vision_backbone, len(labels), pretrained=True)
     model.to(device)
 
     loss_fn = nn.CrossEntropyLoss(weight=class_weights.to(device))
@@ -300,7 +324,12 @@ def phase_4_modeling(
     opt.step(closure)
     temperature = float(torch.exp(log_t).clamp(0.05, 20.0).detach())
 
-    return model, temperature, {"best_val_macro_f1": round(best_f1, 4), "temperature": round(temperature, 4), "history": history}
+    return model, temperature, {
+        "backbone": backbone_name,
+        "best_val_macro_f1": round(best_f1, 4),
+        "temperature": round(temperature, 4),
+        "history": history,
+    }
 
 
 # ==========================================================
@@ -397,6 +426,7 @@ def phase_6_deployment(
         {
             "model_state_dict": model.cpu().state_dict(),
             "temperature": temperature,
+            "backbone": modeling_summary.get("backbone", settings.vision_backbone),
             "crisp_dm_version": settings.crisp_dm_version,
         },
         settings.model_path,
@@ -406,6 +436,7 @@ def phase_6_deployment(
     metadata = {
         "phase": "6_deployment",
         "crisp_dm_version": settings.crisp_dm_version,
+        "backbone": modeling_summary.get("backbone", settings.vision_backbone),
         "trained_at": datetime.now(timezone.utc).isoformat(),
         "labels": labels,
         "temperature": round(temperature, 4),

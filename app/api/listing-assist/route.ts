@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { gemini } from '@/lib/clients/gemini';
 import { groq } from '@/lib/clients/groq';
 import { CRISP_DM_SPEC, pythonListingToResponse } from '@/lib/ai/crisp-dm';
 import { ListingAssistRequestSchema, runListingAssistWithLlm, type ListingAssistRequest } from '@/lib/ai/listing-llm';
@@ -65,9 +66,11 @@ export async function POST(request: NextRequest) {
 
   const chat = process.env.GROQ_API_KEY
     ? groq.chat
-    : async () => {
-        throw new Error('no_key');
-      };
+    : process.env.GEMINI_API_KEY
+      ? gemini.chat
+      : async () => {
+          throw new Error('no_key');
+        };
 
   const result = await runListingAssistWithLlm(parsed.data, { chat });
   console.info(JSON.stringify({ scope: 'listing-assist', v: CRISP_DM_SPEC.version, task: result.task, path: result.path, ms: Date.now() - started }));

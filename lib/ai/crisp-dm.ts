@@ -23,13 +23,15 @@ export const CRISP_DM_SPEC = {
 export interface ClassifierPrediction {
   label: string;
   confidence: number;
+  backbone?: string;
+  calibrated?: boolean;
 }
 
 /**
  * Phase 5/6 Deployment Gate untuk AI Sortir:
  *  - Confidence tidak pernah diambil dari LLM.
- *  - Jika classifier CRISP-DM tersedia dan cocok dengan kategori Vision/Teks, pakai skor terkalibrasi.
- *  - Jika classifier dan Vision berbeda pendapat, batasi confidence <= 59% dan wajibkan verifikasi manual.
+ *  - Jika classifier CV (EfficientNetV2 / ConvNeXt / SigLIP / ResNet) tersedia dan cocok, pakai skor model CV.
+ *  - Jika belum dikalibrasi pada dataset lokal, atau berbeda pendapat, atau < threshold 60%, wajibkan verifikasi manual.
  */
 export function applySortirConfidenceGate(
   scenario: SortirScenario,
@@ -44,17 +46,29 @@ export function applySortirConfidenceGate(
   }
 
   const rawScore = Math.max(0, Math.min(100, Math.round(classifierPrediction.confidence)));
+  const modelName = classifierPrediction.backbone?.trim() || 'EfficientNetV2-S';
+  const isCalibrated = classifierPrediction.calibrated !== false;
   const matches = classifierPrediction.label.trim().toLowerCase() === scenario.cat.trim().toLowerCase();
 
   if (matches) {
+    if (!isCalibrated) {
+      return {
+        ...scenario,
+        conf: Math.min(rawScore, CRISP_DM_SPEC.confidenceThreshold - 1),
+        confLabel: 'Perkiraan fitur CV (belum dikalibrasi)',
+        confNote: `Estimasi dari ${modelName} (belum dikalibrasi Temperature Scaling pada dataset lokal; wajib verifikasi manual).`,
+        needsManualReview: true,
+      };
+    }
+
     const needsManualReview = rawScore < CRISP_DM_SPEC.confidenceThreshold;
     return {
       ...scenario,
       conf: rawScore,
       confLabel: rawScore >= 80 ? 'Tinggi (terkalibrasi)' : rawScore >= 60 ? 'Sedang (terkalibrasi)' : 'Rendah',
       confNote: needsManualReview
-        ? `Skor EfficientNet-B0 terkalibrasi (${rawScore}%) di bawah ambang ${CRISP_DM_SPEC.confidenceThreshold}% — perlu verifikasi manual.`
-        : 'Skor berasal dari model EfficientNet-B0 terkalibrasi (Temperature Scaling CRISP-DM).',
+        ? `Skor ${modelName} terkalibrasi (${rawScore}%) di bawah ambang ${CRISP_DM_SPEC.confidenceThreshold}% — perlu verifikasi manual.`
+        : `Skor berasal dari model ${modelName} terkalibrasi (Temperature Scaling CRISP-DM).`,
       needsManualReview,
     };
   }
@@ -64,7 +78,7 @@ export function applySortirConfidenceGate(
     ...scenario,
     conf: capped,
     confLabel: 'Perlu verifikasi manual',
-    confNote: `Prediksi model vision (${scenario.cat}) dan classifier CRISP-DM (${classifierPrediction.label}) berbeda; silakan periksa atau koreksi material.`,
+    confNote: `Prediksi (${scenario.cat}) dan classifier ${modelName} (${classifierPrediction.label}) berbeda; silakan periksa atau koreksi material.`,
     needsManualReview: true,
   };
 }
@@ -72,6 +86,8 @@ export function applySortirConfidenceGate(
 const PythonSortirResponseSchema = SortirLlmRawSchema.extend({
   confidence: z.number().nullable().optional(),
   classifier_prediction: z.string().optional(),
+  vision_backbone: z.string().optional(),
+  calibrated: z.boolean().optional(),
   needs_manual_review: z.boolean().optional(),
   warnings: z.array(z.string()).optional(),
 });
@@ -90,7 +106,12 @@ export function pythonSortirToOutcome(rawJson: unknown, evidenceText: string): S
   const mergedWarnings = Array.from(new Set([...(built.scenario.warnings || []), ...(d.warnings || [])]));
   const pred: ClassifierPrediction | null =
     typeof d.confidence === 'number'
-      ? { label: d.classifier_prediction || built.scenario.cat, confidence: d.confidence }
+      ? {
+          label: d.classifier_prediction || built.scenario.cat,
+          confidence: d.confidence,
+          backbone: d.vision_backbone,
+          calibrated: d.calibrated ?? !Boolean(d.needs_manual_review),
+        }
       : null;
 
   const gated = applySortirConfidenceGate({ ...built.scenario, warnings: mergedWarnings }, pred);

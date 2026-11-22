@@ -103,7 +103,7 @@ export interface SortirScenario {
   needsManualReview?: boolean;
   sourcePath?: 'llm' | 'fallback' | 'sample' | 'manual';
   marketplaceSearchTerms?: string[];
-  mat: MaterialKey;
+  mat: MaterialKey | null;
   rec: ActionKey;
   /** [tag, alasan]; tag: 'rec' (disarankan), 'caution' (perlu hati-hati), '' */
   actions: Record<ActionKey, [string, string]>;
@@ -124,7 +124,7 @@ export type SortirOutcome =
   | { status: 'done'; scen: ScenarioKey | null; customScenario?: SortirScenario | null; low: boolean }
   | { status: 'unsupported' }
   | { status: 'error'; errMsg?: string }
-  | { status: 'uploadChoice' };
+  | { status: 'uploadChoice'; choiceReason?: string; canRetry?: boolean };
 
 /* ---------- Asisten listing ---------- */
 export interface ClaimFlag {

@@ -128,16 +128,17 @@ export function SortirPage() {
     ctrl.current?.abort();
     const ac = new AbortController();
     ctrl.current = ac;
-    setSrc(s, { status: 'loading', loadIdx: 0, errMsg: '', customScenario: null, scen: null });
+    setSrc(s, { status: 'loading', loadIdx: 0, errMsg: '', choiceReason: '', canRetry: false, customScenario: null, scen: null });
     try {
       const out = await sortirService.analyze(s, (i) => { if (!ac.signal.aborted) setFlow({ loadIdx: i }); }, ac.signal);
       if (ac.signal.aborted || useSortir.getState().flow.status !== 'loading') return;
       ctrl.current = null;
       if (out.status === 'done') toResult(out.scen, out.customScenario || null, out.low);
-      else if (out.status === 'error') setFlow({ status: 'error', errMsg: out.errMsg || '' });
-      else setFlow({ status: out.status, errMsg: '' });
+      else if (out.status === 'error') setFlow({ status: 'error', errMsg: out.errMsg || '', choiceReason: '', canRetry: false });
+      else if (out.status === 'uploadChoice') setFlow({ status: 'uploadChoice', errMsg: '', choiceReason: out.choiceReason || '', canRetry: Boolean(out.canRetry) });
+      else setFlow({ status: out.status, errMsg: '', choiceReason: '', canRetry: false });
     } catch (e) {
-      if (!isAbort(e)) setFlow({ status: 'error', errMsg: '' });
+      if (!isAbort(e)) setFlow({ status: 'error', errMsg: '', choiceReason: '', canRetry: false });
     }
   };
 
@@ -268,7 +269,15 @@ export function SortirPage() {
               onRemove={reset}
             />
           ) : null}
-          {flow.status === 'uploadChoice' ? <SortirUploadChoice vis={vis} onPick={pickMaterial} onRemove={reset} /> : null}
+          {flow.status === 'uploadChoice' ? (
+            <SortirUploadChoice
+              vis={vis}
+              reason={flow.choiceReason}
+              onRetry={flow.canRetry && src ? () => void analyze(src) : undefined}
+              onPick={pickMaterial}
+              onRemove={reset}
+            />
+          ) : null}
           {flow.fileErr && flow.status !== 'idle' ? <p className="err mt-8" role="alert"><Icon name="warn" size="s" />{flow.fileErr}</p> : null}
         </div>
       ) : null}
@@ -333,7 +342,21 @@ export function SortirPage() {
           <h2 className="h2">Terhubung ke marketplace</h2>
           <p className="muted mt-8" style={{ marginBottom: 24 }}>Lihat hasil karya serupa, temukan kreator yang menerima material ini, atau jual sendiri.</p>
           <div className="cta-grid">
-            <button type="button" className="cta-tile" onClick={() => router.push(exploreHref({ mats: [S.mat] }))}><Icon name="search" /><b>Lihat Produk Serupa</b><span>Produk jadi dari material yang sama</span></button>
+            <button
+              type="button"
+              className="cta-tile"
+              onClick={() =>
+                router.push(
+                  S.mat
+                    ? exploreHref({ mats: [S.mat] })
+                    : exploreHref({ q: S.cat === 'Lainnya / Campuran' ? '' : S.cat.toLowerCase() }),
+                )
+              }
+            >
+              <Icon name="search" />
+              <b>Lihat Produk Serupa</b>
+              <span>{S.mat ? 'Produk jadi dari material yang sama' : `Cari kata kunci ${S.cat} di Jelajahi`}</span>
+            </button>
             <button type="button" className="cta-tile" onClick={findCreators}><Icon name="users" /><b>Temukan Kreator</b><span>Yang menerima material serupa</span></button>
             <button type="button" className="cta-tile" onClick={sellMaterial}><Icon name="store" /><b>Jual Material</b><span>Buat listing dengan data analisis ini</span></button>
             <button type="button" className="cta-tile" onClick={() => save()}><Icon name="bookmark" /><b>Simpan Hasil Analisis</b><span>Tersimpan di profil, tanpa foto</span></button>

@@ -209,11 +209,13 @@ export function SortirError({ errMsg, onRetry, onManual, onRemove }: { errMsg?: 
   );
 }
 
-/** Jika layanan vision tidak aktif dan tidak ada keterangan teks → pengguna memilih jenis material secara manual. */
+/** Jika layanan vision tidak aktif atau gagal dan tidak ada keterangan teks → pengguna memilih jenis material atau coba ulang. */
 export function SortirUploadChoice({
-  vis, onPick, onRemove,
+  vis, reason, onRetry, onPick, onRemove,
 }: {
   vis: SourceVis;
+  reason?: string;
+  onRetry?: () => void;
   onPick: (k: Exclude<SortirMaterialCategory, 'unknown'>) => void;
   onRemove: () => void;
 }) {
@@ -223,13 +225,20 @@ export function SortirUploadChoice({
       <div className="col gap-16">
         <span className="tag tag-est" style={{ alignSelf: 'flex-start' }}>Pilih material manual</span>
         <h2 className="h2">Fotomu terunggah — pilih kategori material barang ini</h2>
-        <p className="muted">Model analisis gambar AI belum aktif (`GROQ_API_KEY` belum diisi di `.env.local`) atau sedang tidak merespons. Pilih kategori material yang paling sesuai untuk melihat langkah dan ide pemanfaatannya.</p>
+        <p className="muted">
+          {reason || 'Model Computer Vision lokal (ConvNeXt-Tiny + SigLIP / EfficientNetV2) belum dapat memproses gambar ini. Anda bisa mencoba ulang atau memilih kategori material yang paling sesuai di bawah.'}
+        </p>
         <div className="chips">
           {UPLOAD_PICKS.map(([k, l]) => (
             <button key={k} type="button" className="chip" onClick={() => onPick(k)}>{l}</button>
           ))}
         </div>
-        <div><button type="button" className="btn btn-ghost" onClick={onRemove}>Pilih foto lain</button></div>
+        <div className="row gap-8 wrapf">
+          {onRetry ? (
+            <button type="button" className="btn btn-primary" onClick={onRetry}><Icon name="retry" />Coba analisis AI lagi</button>
+          ) : null}
+          <button type="button" className="btn btn-ghost" onClick={onRemove}>Pilih foto lain</button>
+        </div>
       </div>
     </div>
   );

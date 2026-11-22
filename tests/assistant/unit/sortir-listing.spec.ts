@@ -78,11 +78,30 @@ test('analyzeSortirWithLlm: supported=false -> unsupported, unknown -> low confi
   expect(unknown.outcome).toEqual({ status: 'done', scen: null, customScenario: null, low: true });
 });
 
-test('normalizeMaterialCategory dan applyManualMaterialSelection bekerja untuk semua kategori', () => {
+test('normalizeMaterialCategory dan applyManualMaterialSelection bekerja untuk semua kategori tanpa mencampur produk/ide lain', () => {
   expect(normalizeMaterialCategory('logam aluminium')).toBe('Logam');
-  const picked = applyManualMaterialSelection('Logam');
-  expect(picked.cat).toBe('Logam');
-  expect(picked.needsManualReview).toBe(false);
+  const logam = applyManualMaterialSelection('Logam');
+  expect(logam.cat).toBe('Logam');
+  expect(logam.needsManualReview).toBe(false);
+  expect(logam.similar).toEqual(['p11']);
+  expect(logam.creators).toEqual(['kaleng']);
+
+  const kaca = applyManualMaterialSelection('Kaca');
+  expect(kaca.cat).toBe('Kaca');
+  expect(kaca.mat).toBeNull();
+  expect(kaca.similar).toEqual([]);
+  expect(kaca.creators).toEqual([]);
+  expect(kaca.ideas.every((i) => !/tote|patchwork|kain/i.test(i.name))).toBe(true);
+  expect(kaca.ideas.every((i) => i.rel === '')).toBe(true);
+
+  const kertas = applyManualMaterialSelection('Kertas');
+  expect(kertas.mat).toBeNull();
+  expect(kertas.similar).toEqual([]);
+  expect(kertas.creators).toEqual([]);
+
+  const switchedToTekstil = applyManualMaterialSelection('Tekstil', kaca);
+  expect(switchedToTekstil.cat).toBe('Tekstil');
+  expect(switchedToTekstil.item).not.toContain('kaca');
 });
 
 test('validateFile menerima gambar unduhan web (AVIF, JFIF, WebP) dan menolak non-gambar', () => {

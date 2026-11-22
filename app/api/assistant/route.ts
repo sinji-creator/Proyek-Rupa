@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { gemini } from '@/lib/clients/gemini';
 import { groq } from '@/lib/clients/groq';
 import { respond } from '@/lib/ai/assistant-engine';
 import { answer, groqReason, isAuthError, type AnswerPath, type AnswerResult, type FailReason } from '@/lib/ai/assistant-llm';
@@ -9,7 +10,7 @@ import type { AssistantReply } from '@/types/ai';
 
 /**
  * POST /api/assistant — AI Assistant (publik: tamu boleh memakai, proxy.ts tidak mencakup rute ini).
- * Alur: rate limit → validasi zod → sanitasi id → Groq (answer) → fallback mesin aturan.
+ * Alur: rate limit → validasi zod → sanitasi id → Groq/Gemini (answer) → fallback mesin aturan.
  * POST tidak pernah di-cache, jadi selalu dijalankan per permintaan (dengan cacheComponents,
  * export `dynamic` tidak lagi tersedia dan memang tidak diperlukan).
  * TODO(Supabase): katalog dan status listing (`hidden`) dibaca server dari tabel `products`,
@@ -54,10 +55,15 @@ async function readBody(request: NextRequest): Promise<unknown> {
 
 async function replyFor(req: AssistantRequest, started: number): Promise<RouteResult> {
   const engine = { mode: req.mode, ctx: req.ctx, compare: req.compare, hidden: req.hidden };
-  if (!process.env.GROQ_API_KEY) return { reply: respond(req.text, engine), path: 'fallback', reason: 'no_key' };
+  const chat = process.env.GROQ_API_KEY
+    ? groq.chat
+    : process.env.GEMINI_API_KEY
+      ? gemini.chat
+      : null;
+  if (!chat) return { reply: respond(req.text, engine), path: 'fallback', reason: 'no_key' };
   const deadline = started + REQUEST_BUDGET_MS;
   try {
-    return await answer(req, { chat: groq.chat, remainingMs: () => deadline - Date.now() });
+    return await answer(req, { chat, remainingMs: () => deadline - Date.now() });
   } catch (e) {
     if (isAuthError(e)) return { reply: errorReply(MSG_DOWN), path: 'error', reason: groqReason(e) };
     return { reply: respond(req.text, engine), path: 'fallback', reason: 'exception' };

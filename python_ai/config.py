@@ -19,12 +19,30 @@ class Settings:
     request_timeout: int = int(os.getenv("REQUEST_TIMEOUT", "12"))
 
     # ==========================================================
-    # KONFIGURASI API GROQ
+    # MODEL COMPUTER VISION (JURNAL INTERNASIONAL / CRISP-DM)
+    # ==========================================================
+    # Pilihan backbone: efficientnet_v2_s (default), efficientnet_b0,
+    # convnext_tiny, resnet50, mobilenet_v3_large
+    vision_backbone: str = os.getenv("VISION_BACKBONE", "efficientnet_v2_s").strip().lower()
+
+    # ==========================================================
+    # KONFIGURASI LLM TEKS OPSIONAL (HANYA UNTUK COPYWRITING / TEKS)
     # ==========================================================
     api_key: str = os.getenv("GROQ_API_KEY", "")
     base_url: str = os.getenv("OPENAI_COMPATIBLE_BASE_URL", "https://api.groq.com/openai/v1")
-    vision_model: str = os.getenv("GROQ_VISION_MODEL") or os.getenv("VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct")
-    text_model: str = os.getenv("GROQ_CHAT_MODEL") or os.getenv("TEXT_MODEL", "openai/gpt-oss-120b")
+    default_text_model: str = "openai/gpt-oss-120b"
+
+    @property
+    def text_model(self) -> str:
+        explicit = os.getenv("GROQ_CHAT_MODEL", "").strip()
+        if explicit:
+            return explicit
+        legacy = os.getenv("TEXT_MODEL", "").strip()
+        if not legacy:
+            return self.default_text_model
+        if "api.groq.com" in self.base_url and legacy == "llama-3.3-70b-versatile":
+            return self.default_text_model
+        return legacy
 
     # ==========================================================
     # KONFIGURASI ARTIFACT MODEL & DATA (PHASE 2-6)

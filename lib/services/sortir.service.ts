@@ -1,8 +1,8 @@
 'use client';
 /**
  * SortirService — AI Sortir Barang.
- * Foto contoh tetap memakai data simulasi lokal, sedangkan foto unggahan & deskripsi teks
- * memanggil POST /api/sortir (Groq Vision/Text + aturan safety + fallback terstruktur).
+ * Foto contoh tetap memakai data simulasi lokal, sedangkan foto unggahan memanggil
+ * POST /api/sortir (Computer Vision murni: EfficientNetV2 CRISP-DM / ConvNeXt-Tiny + SigLIP, tanpa Vision LLM).
  */
 import { PRODUCTS, SELLERS, SORTIR_SAMPLES } from '@/lib/data';
 import { useSortir } from '@/lib/store/sortir';

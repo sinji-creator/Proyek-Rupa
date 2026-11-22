@@ -20,6 +20,8 @@ export interface SortirFlow {
   picked: boolean;
   fileErr: string;
   errMsg: string;
+  choiceReason: string;
+  canRetry: boolean;
   manual: string;
   manualErr: string;
   loadIdx: number;
@@ -30,7 +32,7 @@ export interface SortirFlow {
 
 export const sortirInit = (): SortirFlow => ({
   step: 1, maxStep: 1, status: 'idle', src: null, scen: null, customScenario: null, low: false, picked: false,
-  fileErr: '', errMsg: '', manual: '', manualErr: '', loadIdx: 0, action: null, openIdea: 0, correcting: false,
+  fileErr: '', errMsg: '', choiceReason: '', canRetry: false, manual: '', manualErr: '', loadIdx: 0, action: null, openIdea: 0, correcting: false,
 });
 
 interface SortirState {

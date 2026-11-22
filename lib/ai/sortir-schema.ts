@@ -82,7 +82,7 @@ export function normalizeMaterialCategory(raw: string | undefined | null): Sorti
 }
 
 interface MaterialMeta {
-  mat: MaterialKey;
+  mat: MaterialKey | null;
   reuse: string;
   rec: ActionKey;
   creators: string[];
@@ -117,7 +117,7 @@ export const MATERIAL_META: Record<Exclude<SortirMaterialCategory, 'unknown'>, M
     mat: 'plastik',
     reuse: 'Pakai ulang non-pangan · pilah daur ulang',
     rec: 'recycle',
-    creators: ['plastik', 'kaleng'],
+    creators: ['plastik'],
     defaultWarnings: [
       'Jangan gunakan ulang plastik sekali pakai untuk makanan/minuman panas.',
       'Jangan membakar atau melelehkan plastik di rumah karena asapnya berbahaya.',
@@ -137,16 +137,16 @@ export const MATERIAL_META: Record<Exclude<SortirMaterialCategory, 'unknown'>, M
     tags: ['plastik', 'kemasan'],
   },
   Kertas: {
-    mat: 'kain',
+    mat: null,
     reuse: 'Pakai ulang kemasan · kompos/daur ulang kertas',
     rec: 'recycle',
-    creators: ['arsip'],
+    creators: [],
     defaultWarnings: ['Kertas/kardus yang terkena minyak berat, jamur, atau basah sebaiknya tidak disimpan lama di dalam ruangan.'],
     actions: {
       diy: ['', 'Kardus tebal dapat dipotong dan dilapis menjadi kotak penyimpanan atau sekat laci.'],
       repair: ['', 'Kardus yang masih kering dan kokoh dapat langsung dipakai ulang untuk pengiriman barang.'],
       sell: ['', 'Kardus bersih dalam jumlah banyak biasanya bernilai di bank sampah atau pengepul kertas.'],
-      creator: ['', 'Kreator kertas daur ulang atau pengrajin kemasan kadang memanfaatkan karton tebal bersih.'],
+      creator: ['', 'Kreator kertas daur ulang atau pengrajin kemasan lokal kadang memanfaatkan karton tebal bersih.'],
       recycle: ['rec', 'Lipat rata, pastikan kering dan bebas minyak, lalu setor ke bank sampah atau fasilitas daur ulang kertas.'],
     },
     defaultIdeas: [
@@ -157,33 +157,33 @@ export const MATERIAL_META: Record<Exclude<SortirMaterialCategory, 'unknown'>, M
     tags: ['kertas', 'kardus bekas'],
   },
   Kaca: {
-    mat: 'plastik',
-    reuse: 'Wadah dekorasi · bank sampah kaca',
+    mat: null,
+    reuse: 'Kemas aman pecahan ke bank sampah kaca · wadah dekorasi bila utuh',
     rec: 'recycle',
-    creators: ['kaleng'],
+    creators: [],
     defaultWarnings: [
-      'Periksa retakan atau bibir kaca yang tajam sebelum disentuh atau dibersihkan.',
-      'Jangan memotong atau mengampelas kaca di rumah tanpa alat keselamatan khusus.',
+      'Periksa retakan atau tepi kaca yang tajam dengan hati-hati sebelum disentuh; gunakan sarung tangan tebal jika sudah pecah.',
+      'Jangan memotong atau mengampelas kaca di rumah tanpa alat pelindung mata, masker debu silika, dan perlengkapan khusus.',
     ],
     actions: {
-      diy: ['', 'Jika masih utuh tanpa retak, botol/toples kaca bersih cocok jadi vas bunga atau wadah non-pangan.'],
-      repair: ['', 'Cuci dengan air sabun hangat dan lepas labelnya untuk dipakai ulang sebagai wadah penyimpanan kering.'],
-      sell: ['', 'Botol atau toples kaca seragam dalam kondisi utuh kadang diminati pengrajin lilin atau dekorasi.'],
-      creator: ['', 'Tanyakan ke kreator lokal apakah menerima botol/wadah kaca utuh (hindari mengirim kaca retak).'],
-      recycle: ['rec', 'Jika retak atau tidak terpakai, bungkus aman dan setor ke bank sampah yang menerima kaca.'],
+      diy: ['caution', 'Jika masih utuh, cocok jadi vas atau lentera. Jika sudah pecah, hanya aman untuk proyek mozaik tertutup dengan sarung tangan tebal.'],
+      repair: ['', 'Jika hanya kotor (tanpa retak), cuci air hangat berbusa untuk dipakai ulang sebagai wadah non-retak. Kaca yang sudah pecah tidak disarankan dilem untuk wadah minum/makanan.'],
+      sell: ['', 'Botol atau toples kaca utuh dalam jumlah seragam diminati pengrajin lilin, sedangkan pecahan kaca bersih disalurkan ke pengepul cullet kaca.'],
+      creator: ['', 'Tanyakan dulu ke bank sampah atau pengrajin lebur kaca lokal apakah menerima kaca bening atau pecahan kaca (cullet).'],
+      recycle: ['rec', 'Jika pecah atau retak, bungkus rapat dalam kardus berlapis bertuliskan "Awas Pecahan Kaca" lalu setor ke bank sampah yang menerima kaca.'],
     },
     defaultIdeas: [
-      { title: 'Vas bunga atau wadah ranting kering', description: 'Bersihkan stiker dengan air hangat dan gunakan botol utuh sebagai dekorasi meja.' },
-      { title: 'Wadah penyimpanan alat kering', description: 'Manfaatkan toples kaca utuh untuk menyimpan kancing, benang, atau alat tulis.' },
-      { title: 'Setor ke pengrajin atau bank sampah', description: 'Pastikan botol dikemas aman dengan pelindung kardus sebelum dibawa atau dikirim.' },
+      { title: 'Mozaik tatakan / bingkai kaca (khusus pecahan)', description: 'Pakai sarung tangan tebal, tata kepingan kaca di dalam cetakan adukan semen/nat atau bingkai resin tertutup agar sisi tajam terkunci aman.' },
+      { title: 'Kemas aman pecahan kaca untuk bank sampah cullet', description: 'Kumpulkan pecahan bersih di kotak kardus tebal berlapis koran, tutup rapat dengan lakban, beri label peringatan tajam, dan setor ke bank sampah kaca.' },
+      { title: 'Vas atau lentera kaca (khusus bila masih utuh)', description: 'Untuk botol/gelas yang tidak retak, cuci bersih dengan air sabun hangat dan gunakan sebagai vas bunga kering atau tempat lilin LED.' },
     ],
-    tags: ['kaca', 'botol kaca'],
+    tags: ['kaca', 'botol kaca', 'daur ulang kaca'],
   },
   Logam: {
     mat: 'logam',
     reuse: 'Wadah tanam/alat · daur ulang logam',
     rec: 'creator',
-    creators: ['kaleng', 'arsip'],
+    creators: ['kaleng'],
     defaultWarnings: [
       'Hati-hati pada bagian tepi kaleng/logam yang tajam atau berkarat.',
       'Jika bekas cat, oli, atau bahan kimia, jangan dipakai untuk makanan atau tanaman konsumsi.',
@@ -246,10 +246,10 @@ export const MATERIAL_META: Record<Exclude<SortirMaterialCategory, 'unknown'>, M
     tags: ['karet', 'ban dalam bekas'],
   },
   'Lainnya / Campuran': {
-    mat: 'plastik',
-    reuse: 'Periksa pemisahan material · konsultasi kreator',
+    mat: null,
+    reuse: 'Periksa pemisahan material · konsultasi bank sampah',
     rec: 'recycle',
-    creators: ['arsip', 'plastik'],
+    creators: [],
     defaultWarnings: [
       'Material campuran sulit dipisahkan tanpa pemeriksaan fisik langsung.',
       'Periksa apakah ada komponen listrik, baterai, atau kaca sebelum membongkar barang.',
@@ -280,18 +280,20 @@ function inferActionKey(text: string, fallback: ActionKey): ActionKey {
   return fallback;
 }
 
-function findMatchingProducts(mat: MaterialKey): string[] {
-  const matched = PRODUCTS.filter((p) => Array.isArray(p.mats) && p.mats.includes(mat)).slice(0, 3).map((p) => p.id);
+function findMatchingProducts(mat: MaterialKey | null): string[] {
+  if (!mat) return [];
+  const targets: MaterialKey[] = mat === 'denim' || mat === 'kain' ? ['denim', 'kain'] : [mat];
+  const matched = PRODUCTS.filter((p) => Array.isArray(p.mats) && p.mats.some((m) => targets.includes(m))).slice(0, 3).map((p) => p.id);
   return matched;
 }
 
 function mapIdeas(
   rawIdeas: { title: string; description: string }[],
-  mat: MaterialKey,
+  mat: MaterialKey | null,
   searchTerms: string[],
   fallbackIdeas: { title: string; description: string }[],
 ): SortirIdea[] {
-  const relId = findMatchingProducts(mat)[0] || PRODUCTS[0]?.id || 'p1';
+  const relId = findMatchingProducts(mat)[0] || '';
   const list = rawIdeas.slice(0, 3);
   while (list.length < 3) {
     const fb = fallbackIdeas[list.length] || {
@@ -311,7 +313,7 @@ function mapIdeas(
     steps: [
       'Periksa kondisi fisik, kebersihan, dan potensi bagian tajam/berbahaya secara langsung.',
       idea.description || 'Siapkan bagian material yang masih layak pakai dan pisahkan bagian yang rusak.',
-      'Uji hasil akhir sebelum digunakan atau dipasarkan.',
+      'Pastikan hasil akhir aman sebelum digunakan atau disalurkan.',
     ],
     rel: relId,
   }));
@@ -404,21 +406,29 @@ export function applyManualMaterialSelection(
   existing?: SortirScenario | null,
 ): SortirScenario {
   const meta = MATERIAL_META[category];
+  const sameCategory = existing?.cat === category;
+  const defaultItemName =
+    category === 'Lainnya / Campuran' ? 'barang material campuran' : `barang ${category.toLowerCase()}`;
+  const itemName = sameCategory && existing?.item && existing.item !== 'barang ini' ? existing.item : defaultItemName;
+  const condList =
+    sameCategory && existing?.cond?.length ? existing.cond : ['Kondisi perlu diperiksa langsung sebelum diolah'];
+
   const base = buildScenarioFromLlm(
     {
       supported: true,
-      item_name: existing?.item && existing.item !== 'barang ini' ? existing.item : category.toLowerCase(),
+      item_name: itemName,
       material_category: category,
       composition_estimate: `Dipilih manual sebagai ${category}. Periksa kembali jenis spesifik bahan secara langsung.`,
-      visible_conditions: existing?.cond?.length ? existing.cond : ['Kondisi perlu diperiksa langsung sebelum diolah'],
-      limitations: existing?.limitations?.length
-        ? existing.limitations
-        : ['Material ditentukan manual oleh pengguna; pemeriksaan fisik tetap diperlukan untuk keamanan dan kualitas.'],
+      visible_conditions: condList,
+      limitations:
+        sameCategory && existing?.limitations?.length
+          ? existing.limitations
+          : ['Material ditentukan manual oleh pengguna; pemeriksaan fisik tetap diperlukan untuk keamanan dan kualitas.'],
       recommended_action: meta.actions[meta.rec][1],
       upcycle_ideas: meta.defaultIdeas,
       marketplace_search_terms: meta.tags,
     },
-    existing?.cond?.join(' ') || category,
+    condList.join(' ') || category,
     existing?.sourcePath === 'llm' ? 'llm' : 'fallback',
   ).scenario!;
 
@@ -428,6 +438,6 @@ export function applyManualMaterialSelection(
     confLabel: 'Dipilih olehmu',
     confNote: 'Kamu menentukan kategori material ini secara manual, jadi saran langkah, ide, dan tautan marketplace disesuaikan dengan kategori ini.',
     needsManualReview: false,
-    warnings: Array.from(new Set([...meta.defaultWarnings, ...(existing?.warnings || [])])),
+    warnings: Array.from(new Set([...meta.defaultWarnings, ...(sameCategory ? existing?.warnings || [] : [])])),
   };
 }

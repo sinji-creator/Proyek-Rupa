@@ -1,8 +1,10 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { groq, GroqError } from '@/lib/clients/groq';
+import { gemini } from '@/lib/clients/gemini';
+import { groq } from '@/lib/clients/groq';
 import { CRISP_DM_SPEC, pythonSortirToOutcome } from '@/lib/ai/crisp-dm';
-import { analyzeSortirWithLlm, fallbackSortirAnalysis } from '@/lib/ai/sortir-llm';
+import { analyzeSortirWithLlm, fallbackSortirAnalysis, type SortirDeps } from '@/lib/ai/sortir-llm';
 import { extractJsonObject, SortirRequestSchema } from '@/lib/ai/sortir-schema';
+import { classifyImageWithLocalVision, LOCAL_CV_ARCHITECTURE } from '@/lib/ai/vision-classifier';
 import { createRateLimiter } from '@/lib/rate-limit';
 import type { SortirOutcome } from '@/types/ai';
 
@@ -30,7 +32,7 @@ async function tryPythonBackend(imageDataUrl: string | undefined, description: s
   const baseUrl = process.env.PYTHON_AI_URL?.trim();
   if (!baseUrl) return null;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 12_000);
+  const timer = setTimeout(() => ctrl.abort(), 18_000);
   try {
     const res = await fetch(baseUrl.replace(/\/+$/, '') + '/api/sortir', {
       method: 'POST',
@@ -45,6 +47,20 @@ async function tryPythonBackend(imageDataUrl: string | undefined, description: s
   } finally {
     clearTimeout(timer);
   }
+}
+
+function buildTextDeps(): { primary: SortirDeps; secondary: SortirDeps | null; providerName: string } | null {
+  const hasGroq = Boolean(process.env.GROQ_API_KEY?.trim());
+  const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const blockedVision = async (): Promise<string> => {
+    throw new Error('Vision LLM tidak digunakan untuk analisis gambar.');
+  };
+  const groqDeps: SortirDeps = { vision: blockedVision, chat: groq.chat };
+  const geminiDeps: SortirDeps = { vision: blockedVision, chat: gemini.chat };
+
+  if (hasGroq) return { primary: groqDeps, secondary: hasGemini ? geminiDeps : null, providerName: 'groq_text' };
+  if (hasGemini) return { primary: geminiDeps, secondary: null, providerName: 'gemini_text' };
+  return null;
 }
 
 export async function POST(request: NextRequest) {
@@ -72,44 +88,65 @@ export async function POST(request: NextRequest) {
   const hasImage = Boolean(req.imageDataUrl?.trim());
   const hasDesc = Boolean(req.description?.trim());
 
+  // 1. Jika backend Python CRISP-DM aktif (EfficientNetV2-S / EfficientNet-B0 / ConvNeXt-Tiny / ResNet-50), utamakan itu.
   const pyOutcome = await tryPythonBackend(req.imageDataUrl, req.description);
   if (pyOutcome) {
     log('reply', { path: 'python_crispdm', status: pyOutcome.status, ms: Date.now() - started });
     return NextResponse.json<SortirOutcome>(pyOutcome);
   }
 
-  if (!process.env.GROQ_API_KEY) {
-    if (hasDesc) {
-      log('reply', { path: 'fallback', reason: 'no_key', hasImage: hasImage ? 1 : 0, ms: Date.now() - started });
-      return NextResponse.json<SortirOutcome>(fallbackSortirAnalysis(req.description!));
+  // 2. Untuk input FOTO: gunakan murni Computer Vision lokal (ConvNeXt-Tiny + SigLIP-ViT-B/16), TANPA Groq/Gemini Vision.
+  if (hasImage) {
+    try {
+      const { outcome, decision } = await classifyImageWithLocalVision(req.imageDataUrl!, req.description);
+      log('reply', {
+        path: 'local_cv',
+        model: LOCAL_CV_ARCHITECTURE,
+        category: decision.category,
+        confidence: decision.confidence,
+        status: outcome.status,
+        ms: Date.now() - started,
+      });
+      return NextResponse.json<SortirOutcome>(outcome);
+    } catch (err) {
+      log('cv_error', {
+        reason: err instanceof Error ? err.message.slice(0, 120) : 'cv_failed',
+        ms: Date.now() - started,
+      });
+      if (hasDesc) {
+        return NextResponse.json<SortirOutcome>(fallbackSortirAnalysis(req.description!));
+      }
+      return NextResponse.json<SortirOutcome>({
+        status: 'uploadChoice',
+        choiceReason:
+          'Model Computer Vision lokal (ConvNeXt-Tiny + SigLIP) gagal memuat atau memproses foto ini. Anda dapat mencoba ulang atau memilih kategori material secara manual di bawah.',
+        canRetry: true,
+      });
     }
-    log('reply', { path: 'upload_choice', reason: 'no_key', ms: Date.now() - started });
-    return NextResponse.json<SortirOutcome>({ status: 'uploadChoice' });
+  }
+
+  // 3. Untuk input TEKS saja (tanpa foto): gunakan LLM teks opsional atau aturan teks lokal.
+  const textProviders = buildTextDeps();
+  if (!textProviders) {
+    log('reply', { path: 'fallback_text', ms: Date.now() - started });
+    return NextResponse.json<SortirOutcome>(fallbackSortirAnalysis(req.description!));
   }
 
   try {
-    const res = await analyzeSortirWithLlm(req, { vision: groq.vision, chat: groq.chat });
-    log('reply', { path: res.path, reason: res.reason, status: res.outcome.status, ms: Date.now() - started });
+    const res = await analyzeSortirWithLlm({ description: req.description }, textProviders.primary);
+    log('reply', { path: res.path, provider: textProviders.providerName, status: res.outcome.status, ms: Date.now() - started });
     return NextResponse.json<SortirOutcome>(res.outcome);
-  } catch (e) {
-    if (e instanceof GroqError && (e.status === 401 || e.status === 403)) {
-      log('error', { reason: 'auth', status: e.status, ms: Date.now() - started });
-      return NextResponse.json<SortirOutcome>({
-        status: 'error',
-        errMsg: 'Kunci API Groq ditolak atau belum valid. Periksa GROQ_API_KEY di file .env.local.',
-      });
+  } catch {
+    if (textProviders.secondary) {
+      try {
+        const res2 = await analyzeSortirWithLlm({ description: req.description }, textProviders.secondary);
+        log('reply', { path: res2.path, provider: 'secondary_text', status: res2.outcome.status, ms: Date.now() - started });
+        return NextResponse.json<SortirOutcome>(res2.outcome);
+      } catch {
+        /* fall through to deterministic text rules */
+      }
     }
-    log('fallback', {
-      reason: e instanceof GroqError ? e.kind : 'unexpected',
-      status: e instanceof GroqError ? e.status : undefined,
-      ms: Date.now() - started,
-    });
-    if (hasDesc) {
-      return NextResponse.json<SortirOutcome>(fallbackSortirAnalysis(req.description!));
-    }
-    if (hasImage) {
-      return NextResponse.json<SortirOutcome>({ status: 'uploadChoice' });
-    }
-    return NextResponse.json<SortirOutcome>({ status: 'error' });
+    log('reply', { path: 'fallback_text', ms: Date.now() - started });
+    return NextResponse.json<SortirOutcome>(fallbackSortirAnalysis(req.description!));
   }
 }

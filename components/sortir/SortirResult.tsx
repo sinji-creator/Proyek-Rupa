@@ -22,9 +22,9 @@ export function SortirResult({
   const srcNote = !src
     ? ''
     : isLlm
-      ? (src.kind === 'upload' ? 'Analisis AI Sortir dari foto yang kamu unggah.' : 'Analisis AI Sortir berdasarkan deskripsi teks.')
+      ? (src.kind === 'upload' ? 'Analisis Computer Vision (ConvNeXt-Tiny + SigLIP / EfficientNetV2 CRISP-DM) dari foto yang kamu unggah.' : 'Analisis AI Sortir berdasarkan deskripsi teks.')
       : isFallback
-        ? (picked ? 'Material dipilih manual olehmu.' : 'Analisis aturan cadangan berdasarkan deskripsi (AI server belum aktif).')
+        ? (picked ? 'Material dipilih manual olehmu.' : 'Analisis aturan cadangan berdasarkan deskripsi teks.')
         : src.kind === 'manual'
           ? 'Berdasarkan deskripsi teks, bukan foto.'
           : 'Analisis foto contoh (simulasi).';
