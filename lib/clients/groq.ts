@@ -52,6 +52,10 @@ const DEFAULT_CHAT_MODEL = 'openai/gpt-oss-120b';
 const DEFAULT_VISION_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct';
 export const GROQ_TIMEOUT_MS = 9_000;
 export const GROQ_VISION_TIMEOUT_MS = 14_000;
+const getConfiguredTimeoutMs = (fallbackMs: number) => {
+  const raw = Number(process.env.REQUEST_TIMEOUT);
+  return Number.isFinite(raw) && raw > 0 ? Math.min(30_000, Math.round(raw * 1_000)) : fallbackMs;
+};
 const DEFAULT_MAX_TOKENS = 512;
 /**
  * Model gpt-oss bernalar dulu sebelum menjawab. Upaya nalar dibuat rendah supaya cepat, dan
@@ -71,6 +75,8 @@ const CompletionSchema = z.object({
 });
 
 const isTransient = (e: unknown): e is GroqError => e instanceof GroqError && e.kind === 'http' && (e.status === 429 || (e.status ?? 0) >= 500);
+const isUnsupportedModelError = (e: unknown): e is GroqError =>
+  e instanceof GroqError && e.kind === 'http' && (e.status === 400 || e.status === 404);
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** Header `retry-after` (detik, boleh pecahan) yang dikirim Groq bersama 429. */
@@ -121,22 +127,29 @@ async function requestOnce(
 async function executeWithRetry(
   messages: GroqMultimodalMessage[],
   opts: ChatOptions,
-  defaultModel: string,
+  preferredModel: string,
+  fallbackModel: string,
   defaultTimeout: number,
 ): Promise<string> {
   const key = process.env.GROQ_API_KEY;
   if (!key) throw new GroqError('config');
-  const timeoutMs = opts.timeoutMs ?? defaultTimeout;
+  const timeoutMs = opts.timeoutMs ?? getConfiguredTimeoutMs(defaultTimeout);
   const deadline = Date.now() + timeoutMs;
   try {
-    return await requestOnce(key, messages, opts, timeoutMs, defaultModel);
+    return await requestOnce(key, messages, opts, timeoutMs, preferredModel);
   } catch (e) {
+    if (isUnsupportedModelError(e) && preferredModel !== fallbackModel) {
+      const remaining = deadline - Date.now();
+      if (remaining >= MIN_RETRY_BUDGET_MS) {
+        return requestOnce(key, messages, { ...opts, model: fallbackModel }, remaining, fallbackModel);
+      }
+    }
     if (!isTransient(e)) throw e;
     const wait = Math.max(RETRY_DELAY_MS, e.retryAfterMs ?? 0);
     const remaining = deadline - Date.now() - wait;
     if (wait > MAX_RETRY_WAIT_MS || remaining < MIN_RETRY_BUDGET_MS) throw e;
     await sleep(wait);
-    return requestOnce(key, messages, opts, remaining, defaultModel);
+    return requestOnce(key, messages, opts, remaining, preferredModel);
   }
 }
 
@@ -147,7 +160,7 @@ export const groq = {
    */
   async chat(messages: GroqMessage[], opts: ChatOptions = {}): Promise<string> {
     const model = process.env.GROQ_CHAT_MODEL || process.env.TEXT_MODEL || DEFAULT_CHAT_MODEL;
-    return executeWithRetry(messages, opts, model, GROQ_TIMEOUT_MS);
+    return executeWithRetry(messages, opts, model, DEFAULT_CHAT_MODEL, GROQ_TIMEOUT_MS);
   },
 
   /**
@@ -172,6 +185,7 @@ export const groq = {
       messages,
       { json: true, temperature: 0.2, maxTokens: 900, ...opts },
       model,
+      DEFAULT_VISION_MODEL,
       GROQ_VISION_TIMEOUT_MS,
     );
   },

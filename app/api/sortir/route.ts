@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { groq, GroqError } from '@/lib/clients/groq';
+import { CRISP_DM_SPEC, pythonSortirToOutcome } from '@/lib/ai/crisp-dm';
 import { analyzeSortirWithLlm, fallbackSortirAnalysis } from '@/lib/ai/sortir-llm';
 import { extractJsonObject, SortirRequestSchema } from '@/lib/ai/sortir-schema';
 import { createRateLimiter } from '@/lib/rate-limit';
@@ -22,7 +23,28 @@ async function readBody(request: NextRequest): Promise<unknown> {
 }
 
 function log(event: string, detail: Record<string, string | number | undefined> = {}) {
-  console.info(JSON.stringify({ scope: 'sortir', event, ...detail }));
+  console.info(JSON.stringify({ scope: 'sortir', v: CRISP_DM_SPEC.version, event, ...detail }));
+}
+
+async function tryPythonBackend(imageDataUrl: string | undefined, description: string | undefined): Promise<SortirOutcome | null> {
+  const baseUrl = process.env.PYTHON_AI_URL?.trim();
+  if (!baseUrl) return null;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12_000);
+  try {
+    const res = await fetch(baseUrl.replace(/\/+$/, '') + '/api/sortir', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageDataUrl, description }),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return null;
+    return pythonSortirToOutcome(await res.json(), description || '');
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -49,6 +71,12 @@ export async function POST(request: NextRequest) {
   const req = parsed.data;
   const hasImage = Boolean(req.imageDataUrl?.trim());
   const hasDesc = Boolean(req.description?.trim());
+
+  const pyOutcome = await tryPythonBackend(req.imageDataUrl, req.description);
+  if (pyOutcome) {
+    log('reply', { path: 'python_crispdm', status: pyOutcome.status, ms: Date.now() - started });
+    return NextResponse.json<SortirOutcome>(pyOutcome);
+  }
 
   if (!process.env.GROQ_API_KEY) {
     if (hasDesc) {

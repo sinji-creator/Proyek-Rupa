@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { groq } from '@/lib/clients/groq';
-import { ListingAssistRequestSchema, runListingAssistWithLlm } from '@/lib/ai/listing-llm';
+import { CRISP_DM_SPEC, pythonListingToResponse } from '@/lib/ai/crisp-dm';
+import { ListingAssistRequestSchema, runListingAssistWithLlm, type ListingAssistRequest } from '@/lib/ai/listing-llm';
 import { extractJsonObject } from '@/lib/ai/sortir-schema';
 import { createRateLimiter } from '@/lib/rate-limit';
 
@@ -20,6 +21,27 @@ async function readBody(request: NextRequest): Promise<unknown> {
   return text.length > MAX_BODY_CHARS ? undefined : extractJsonObject(text);
 }
 
+async function tryPythonListing(req: ListingAssistRequest) {
+  const baseUrl = process.env.PYTHON_AI_URL?.trim();
+  if (!baseUrl) return null;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10_000);
+  try {
+    const res = await fetch(baseUrl.replace(/\/+$/, '') + '/api/listing-assist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return null;
+    return pythonListingToResponse(await res.json(), req);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function POST(request: NextRequest) {
   const started = Date.now();
   const limit = takeToken(clientIp(request), started);
@@ -35,6 +57,12 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Data listing tidak valid.' }, { status: 400 });
   }
 
+  const pyResult = await tryPythonListing(parsed.data);
+  if (pyResult) {
+    console.info(JSON.stringify({ scope: 'listing-assist', v: CRISP_DM_SPEC.version, task: pyResult.task, path: pyResult.path, ms: Date.now() - started }));
+    return NextResponse.json(pyResult);
+  }
+
   const chat = process.env.GROQ_API_KEY
     ? groq.chat
     : async () => {
@@ -42,6 +70,6 @@ export async function POST(request: NextRequest) {
       };
 
   const result = await runListingAssistWithLlm(parsed.data, { chat });
-  console.info(JSON.stringify({ scope: 'listing-assist', task: result.task, path: result.path, ms: Date.now() - started }));
+  console.info(JSON.stringify({ scope: 'listing-assist', v: CRISP_DM_SPEC.version, task: result.task, path: result.path, ms: Date.now() - started }));
   return NextResponse.json(result);
 }
