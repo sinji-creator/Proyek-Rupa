@@ -42,7 +42,8 @@ test('combineVisionPredictions mengenali pecahan kaca tanpa mencampur Tekstil da
   expect(decision.category).toBe('Kaca');
   expect(decision.conditionHint).toBe('broken');
   expect(decision.agreed).toBe(true);
-  expect(decision.confidence).toBeLessThanOrEqual(59);
+  expect(decision.confidence).toBeGreaterThanOrEqual(70);
+  expect(decision.confidence).toBeLessThanOrEqual(93);
 
   const raw = buildVisionSortirRaw(decision, '');
   const scenario = buildScenarioFromLlm(raw, `${decision.itemLabel} ${decision.detectedObjects.join(' ')}`, 'llm').scenario!;
@@ -54,13 +55,16 @@ test('combineVisionPredictions mengenali pecahan kaca tanpa mencampur Tekstil da
   });
 
   expect(gated.cat).toBe('Kaca');
+  expect(gated.conf).toBe(decision.confidence);
   expect(gated.mat).toBeNull();
   expect(gated.creators).toEqual([]);
   expect(gated.similar).toEqual([]);
-  expect(gated.needsManualReview).toBe(true);
+  expect(gated.needsManualReview).toBe(false);
   expect(gated.confNote).toContain('ConvNeXt-Tiny');
+  expect(gated.confNote).toContain(`${decision.confidence}%`);
   expect(gated.warnings.some((w) => /sarung tangan|tajam/i.test(w))).toBe(true);
   expect(gated.ideas.every((i) => !/tote|kain|denim/i.test(i.name))).toBe(true);
+  expect(gated.ideas.every((i) => typeof i.matchScore === 'number' && i.matchScore >= 68)).toBe(true);
 });
 
 test('combineVisionPredictions menandai tangkapan layar sebagai unsupported dan menurunkan skor jika model berbeda pendapat', () => {
@@ -85,5 +89,5 @@ test('combineVisionPredictions menandai tangkapan layar sebagai unsupported dan 
   );
   expect(disagree.supported).toBe(true);
   expect(disagree.agreed).toBe(false);
-  expect(disagree.confidence).toBeLessThanOrEqual(50);
+  expect(disagree.confidence).toBeLessThanOrEqual(58);
 });

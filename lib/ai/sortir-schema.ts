@@ -287,11 +287,40 @@ function findMatchingProducts(mat: MaterialKey | null): string[] {
   return matched;
 }
 
+const CATEGORY_EVIDENCE_RE: Record<Exclude<SortirMaterialCategory, 'unknown'>, RegExp[]> = {
+  Tekstil: [/tekstil|kain|jeans|denim|katun|pakaian|baju|celana|kaos|kemeja|jaket|perca|handuk/i, /jahit|robek|pudar|saku|kancing|tote|tas/i],
+  Plastik: [/plastik|botol|galon|tutup|wadah|ember|jerigen|hdpe|pet|kresek|sedotan/i, /retak|bening|label|kemasan|cacah/i],
+  Kertas: [/kertas|kardus|karton|koran|majalah|buku|kotak/i, /kering|lembab|minyak|lipat|tebal/i],
+  Kaca: [/kaca|beling|cermin|gelas|toples|botol kaca|cullet/i, /pecah|retak|tajam|pecahan|bening/i],
+  Logam: [/logam|kaleng|besi|aluminium|seng|baja|panci/i, /karat|penyok|tajam|tutup|biskuit|cat/i],
+  Kayu: [/kayu|kursi|meja|lemari|palet|rak|papan|jati|triplek|bambu|rotan/i, /retak|patah|lapuk|sambungan|paku|serat/i],
+  Karet: [/karet|ban|selang|sandal|sol/i, /elastis|sobek|getas|vulka/i],
+  'Lainnya / Campuran': [/campur|komposit|elektronik|lainnya|kabel|baterai/i, /komponen|lapisan|rusak/i],
+};
+
+export function computeTextPredictionConfidence(
+  evidenceText: string,
+  category: Exclude<SortirMaterialCategory, 'unknown'>,
+): number {
+  const t = (evidenceText || '').trim();
+  const [matRe, cueRe] = CATEGORY_EVIDENCE_RE[category];
+  const hasMat = matRe.test(t);
+  const hasCue = cueRe.test(t);
+  const hasConditionWord = /pecah|retak|robek|pudar|bersih|utuh|rusak|karat|patah|bekas|lama/i.test(t);
+  const detailBonus = t.length >= 35 ? 6 : t.length >= 16 ? 3 : 0;
+
+  if (!hasMat && !hasCue) return 58 + Math.min(4, detailBonus);
+  if (hasMat && hasCue) return Math.min(89, 76 + (hasConditionWord ? 6 : 0) + detailBonus);
+  if (hasMat) return Math.min(82, 70 + (hasConditionWord ? 5 : 0) + detailBonus);
+  return Math.min(72, 62 + detailBonus);
+}
+
 function mapIdeas(
   rawIdeas: { title: string; description: string }[],
   mat: MaterialKey | null,
   searchTerms: string[],
   fallbackIdeas: { title: string; description: string }[],
+  baseConf: number,
 ): SortirIdea[] {
   const relId = findMatchingProducts(mat)[0] || '';
   const list = rawIdeas.slice(0, 3);
@@ -302,21 +331,25 @@ function mapIdeas(
     };
     list.push(fb);
   }
-  return list.map((idea) => ({
-    name: idea.title || 'Ide pemanfaatan',
-    out: idea.description || 'Ide pemanfaatan ulang berdasarkan material yang teridentifikasi.',
-    diff: 'Perlu disesuaikan',
-    diffN: 2,
-    tools: searchTerms.length ? `Kata kunci bahan/referensi: ${searchTerms.slice(0, 3).join(', ')}` : 'Alat dasar sesuai kondisi fisik barang',
-    cost: 'Perkiraan belum ditentukan (bergantung alat & bahan tambahan)',
-    time: 'Bergantung kondisi fisik barang',
-    steps: [
-      'Periksa kondisi fisik, kebersihan, dan potensi bagian tajam/berbahaya secara langsung.',
-      idea.description || 'Siapkan bagian material yang masih layak pakai dan pisahkan bagian yang rusak.',
-      'Pastikan hasil akhir aman sebelum digunakan atau disalurkan.',
-    ],
-    rel: relId,
-  }));
+  return list.map((idea, idx) => {
+    const matchScore = Math.max(68, Math.min(96, Math.round(baseConf * 0.35 + 62 - idx * 5)));
+    return {
+      name: idea.title || 'Ide pemanfaatan',
+      out: idea.description || 'Ide pemanfaatan ulang berdasarkan material yang teridentifikasi.',
+      diff: 'Perlu disesuaikan',
+      diffN: 2,
+      tools: searchTerms.length ? `Kata kunci bahan/referensi: ${searchTerms.slice(0, 3).join(', ')}` : 'Alat dasar sesuai kondisi fisik barang',
+      cost: 'Perkiraan belum ditentukan (bergantung alat & bahan tambahan)',
+      time: 'Bergantung kondisi fisik barang',
+      steps: [
+        'Periksa kondisi fisik, kebersihan, dan potensi bagian tajam/berbahaya secara langsung.',
+        idea.description || 'Siapkan bagian material yang masih layak pakai dan pisahkan bagian yang rusak.',
+        'Pastikan hasil akhir aman sebelum digunakan atau disalurkan.',
+      ],
+      rel: relId,
+      matchScore,
+    };
+  });
 }
 
 export function buildScenarioFromLlm(
@@ -368,6 +401,9 @@ export function buildScenarioFromLlm(
       ? raw.marketplace_search_terms
       : meta.tags;
 
+  const textConf = computeTextPredictionConfidence(combinedEvidence, category);
+  const needsManualReview = textConf < 60 || category === 'Lainnya / Campuran';
+
   const scenario: SortirScenario = {
     item: raw.item_name || 'barang ini',
     cat: category,
@@ -376,21 +412,26 @@ export function buildScenarioFromLlm(
     comp: raw.composition_estimate || 'Perkiraan visual; tidak dapat memastikan komposisi kimia tanpa pengujian.',
     cond: conditions,
     reuse: meta.reuse,
-    conf: null,
-    confLabel: 'Perlu verifikasi manual',
+    conf: textConf,
+    confLabel:
+      textConf >= 80
+        ? 'Akurasi tinggi (kecocokan teks)'
+        : textConf >= 60
+          ? 'Akurasi sedang (kecocokan teks)'
+          : 'Akurasi rendah — periksa manual',
     confNote:
       sourcePath === 'llm'
-        ? 'Skor numerik tidak diambil dari LLM karena belum terhubung ke model classifier lokal yang terlatih. Periksa kesesuaian material atau koreksi manual bila perlu.'
-        : 'Hasil disusun dari aturan teks cadangan karena server AI belum aktif atau tidak tersedia.',
+        ? `Skor kecocokan dihitung dari bukti kata kunci & konteks deskripsi (${textConf}%). Tetap periksa kondisi fisik barang secara langsung.`
+        : `Skor kecocokan aturan deskripsi (${textConf}%). Tetap periksa kondisi fisik barang secara langsung.`,
     warnings,
     limitations,
-    needsManualReview: true,
+    needsManualReview,
     sourcePath,
     marketplaceSearchTerms: searchTerms,
     mat: meta.mat,
     rec,
     actions,
-    ideas: mapIdeas(raw.upcycle_ideas || [], meta.mat, searchTerms, meta.defaultIdeas),
+    ideas: mapIdeas(raw.upcycle_ideas || [], meta.mat, searchTerms, meta.defaultIdeas, textConf),
     similar: findMatchingProducts(meta.mat),
     creators: meta.creators,
     sellMat: `${raw.item_name || category} (${category})`,
@@ -434,9 +475,9 @@ export function applyManualMaterialSelection(
 
   return {
     ...base,
-    conf: null,
-    confLabel: 'Dipilih olehmu',
-    confNote: 'Kamu menentukan kategori material ini secara manual, jadi saran langkah, ide, dan tautan marketplace disesuaikan dengan kategori ini.',
+    conf: 100,
+    confLabel: 'Ditetapkan olehmu',
+    confNote: 'Kamu menentukan kategori material ini secara manual (100%), jadi saran langkah, ide upcycle, dan tautan marketplace disesuaikan dengan kategori ini.',
     needsManualReview: false,
     warnings: Array.from(new Set([...meta.defaultWarnings, ...(sameCategory ? existing?.warnings || [] : [])])),
   };

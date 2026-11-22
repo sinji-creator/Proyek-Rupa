@@ -5,6 +5,7 @@ from io import BytesIO
 from PIL import Image
 from python_ai.classifier import classify
 from python_ai.config import settings
+from python_ai.llm import ask_text, has_text_llm_keys
 from python_ai.safety import safety_warnings
 
 MATERIAL_TEMPLATES: dict[str, dict] = {
@@ -118,6 +119,34 @@ def _match_category_from_text(text: str) -> str:
     return "unknown"
 
 
+def _generate_advice_text(category: str, detected_hint: str, description: str | None, backbone: str) -> dict:
+    if not has_text_llm_keys():
+        return {}
+    prompt = f"""Anda adalah konsultan pengolahan & upcycle barang bekas RUPA.
+Model Computer Vision ({backbone}) mengidentifikasi foto pengguna sebagai kategori: "{category}".
+Pola visual terdekat: {detected_hint or 'tidak ada'}.
+Catatan pengguna: {(description or '').strip() or 'Tidak ada'}.
+
+Buat saran pengolahan yang aman dan realistis dalam Bahasa Indonesia sebagai JSON:
+{{
+  "item_name": "nama barang singkat",
+  "composition_estimate": "perkiraan bahan singkat",
+  "recommended_action": "langkah awal paling aman",
+  "upcycle_ideas": [
+    {{"title": "ide 1", "description": "cara singkat"}},
+    {{"title": "ide 2", "description": "cara singkat"}},
+    {{"title": "ide 3", "description": "cara singkat"}}
+  ],
+  "marketplace_search_terms": ["kata kunci 1", "kata kunci 2"]
+}}
+Jangan ubah kategori material dari "{category}" dan utamakan keselamatan jika ada indikasi benda tajam/pecahan."""
+    try:
+        data = ask_text(prompt)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 def analyze_item(image_bytes: bytes | None, description: str | None) -> dict:
     if image_bytes:
         image = Image.open(BytesIO(image_bytes)).convert("RGB")
@@ -129,6 +158,15 @@ def analyze_item(image_bytes: bytes | None, description: str | None) -> dict:
         conf = float(pred["confidence"])
         detected_hint = ", ".join(pred.get("detected_objects", []))
 
+        advice = _generate_advice_text(category, detected_hint, description, backbone)
+        item_name = str(advice.get("item_name") or template["item_name"]).strip()
+        composition = str(advice.get("composition_estimate") or template["composition"]).strip()
+        action = str(advice.get("recommended_action") or template["action"]).strip()
+        raw_ideas = advice.get("upcycle_ideas")
+        ideas = raw_ideas[:3] if isinstance(raw_ideas, list) and len(raw_ideas) >= 1 else template["ideas"]
+        raw_terms = advice.get("marketplace_search_terms")
+        terms = raw_terms[:5] if isinstance(raw_terms, list) and len(raw_terms) >= 1 else template["terms"]
+
         visible_conditions = [
             f"Terklasifikasi oleh model Computer Vision ({backbone}) sebagai {category}.",
         ]
@@ -138,30 +176,31 @@ def analyze_item(image_bytes: bytes | None, description: str | None) -> dict:
             visible_conditions.append(f"Catatan pengguna: {description.strip()}")
 
         limitations = [
-            f"Klasifikasi dilakukan menggunakan model neural network lokal ({backbone}) tanpa LLM vision.",
+            f"Klasifikasi gambar dilakukan oleh model Computer Vision ({backbone}); penulisan saran teks memakai Groq/Gemini Teks dengan rotasi key.",
             "Komposisi kimia, ketebalan, dan kebersihan/keamanan fisik tetap harus diperiksa secara langsung.",
         ]
         if not calibrated:
-            limitations.append("Model belum di-fine-tune pada dataset lokal (data/materials); jalankan `python -m python_ai.crisp_dm_pipeline` untuk kalibrasi Temperature Scaling penuh.")
+            limitations.append("Model CV belum di-fine-tune pada dataset lokal (data/materials); jalankan `python -m python_ai.crisp_dm_pipeline` untuk kalibrasi Temperature Scaling penuh.")
 
-        evidence = " ".join([description or "", category, template["item_name"], detected_hint])
+        evidence = " ".join([description or "", category, item_name, detected_hint])
         warnings = safety_warnings(evidence)
         needs_review = (not calibrated) or (conf < settings.confidence_threshold) or (category == "Lainnya / Campuran")
 
         return {
             "supported": True,
-            "item_name": template["item_name"],
+            "item_name": item_name,
             "material_category": category,
-            "composition_estimate": template["composition"],
+            "composition_estimate": composition,
             "visible_conditions": visible_conditions,
             "limitations": limitations,
-            "recommended_action": template["action"],
-            "upcycle_ideas": template["ideas"],
-            "marketplace_search_terms": template["terms"],
+            "recommended_action": action,
+            "upcycle_ideas": ideas,
+            "marketplace_search_terms": terms,
             "warnings": warnings,
             "confidence": conf,
             "classifier_prediction": pred["label"],
             "vision_backbone": backbone,
+            "calibrated": calibrated,
             "confidence_note": (
                 f"Skor probabilitas terkalibrasi (Temperature Scaling CRISP-DM) dari {backbone}."
                 if calibrated

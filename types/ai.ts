@@ -84,6 +84,7 @@ export interface SortirIdea {
   time: string;
   steps: string[];
   rel: string;
+  matchScore?: number;
 }
 
 export interface SortirScenario {

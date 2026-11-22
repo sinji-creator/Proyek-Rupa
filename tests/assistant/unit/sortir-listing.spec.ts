@@ -27,7 +27,7 @@ test('fallbackSortirAnalysis mengenali Kaca sebelum Plastik dan menandai risiko'
   }
 });
 
-test('analyzeSortirWithLlm: hasil valid tanpa confidence palsu + 3 ide', async () => {
+test('analyzeSortirWithLlm: memberi angka akurasi deterministik (bukan dari LLM) + 3 ide dengan matchScore', async () => {
   const res = await analyzeSortirWithLlm(
     { imageDataUrl: 'data:image/jpeg;base64,/9j/4AAQ', description: 'botol kaca' },
     {
@@ -52,9 +52,16 @@ test('analyzeSortirWithLlm: hasil valid tanpa confidence palsu + 3 ide', async (
   expect(res.outcome.status).toBe('done');
   if (res.outcome.status === 'done') {
     expect(res.outcome.low).toBe(false);
-    expect(res.outcome.customScenario?.conf).toBeNull();
-    expect(res.outcome.customScenario?.needsManualReview).toBe(true);
+    expect(typeof res.outcome.customScenario?.conf).toBe('number');
+    expect(res.outcome.customScenario?.conf).toBeGreaterThanOrEqual(60);
+    expect(res.outcome.customScenario?.conf).toBeLessThanOrEqual(95);
+    expect(res.outcome.customScenario?.needsManualReview).toBe(false);
     expect(res.outcome.customScenario?.ideas.length).toBe(3);
+    expect(
+      res.outcome.customScenario?.ideas.every(
+        (i) => typeof i.matchScore === 'number' && i.matchScore >= 68 && i.matchScore <= 96,
+      ),
+    ).toBe(true);
   }
 });
 
@@ -78,21 +85,24 @@ test('analyzeSortirWithLlm: supported=false -> unsupported, unknown -> low confi
   expect(unknown.outcome).toEqual({ status: 'done', scen: null, customScenario: null, low: true });
 });
 
-test('normalizeMaterialCategory dan applyManualMaterialSelection bekerja untuk semua kategori tanpa mencampur produk/ide lain', () => {
+test('normalizeMaterialCategory dan applyManualMaterialSelection bekerja untuk semua kategori dengan akurasi 100% tanpa mencampur produk/ide lain', () => {
   expect(normalizeMaterialCategory('logam aluminium')).toBe('Logam');
   const logam = applyManualMaterialSelection('Logam');
   expect(logam.cat).toBe('Logam');
+  expect(logam.conf).toBe(100);
   expect(logam.needsManualReview).toBe(false);
   expect(logam.similar).toEqual(['p11']);
   expect(logam.creators).toEqual(['kaleng']);
 
   const kaca = applyManualMaterialSelection('Kaca');
   expect(kaca.cat).toBe('Kaca');
+  expect(kaca.conf).toBe(100);
   expect(kaca.mat).toBeNull();
   expect(kaca.similar).toEqual([]);
   expect(kaca.creators).toEqual([]);
   expect(kaca.ideas.every((i) => !/tote|patchwork|kain/i.test(i.name))).toBe(true);
   expect(kaca.ideas.every((i) => i.rel === '')).toBe(true);
+  expect(kaca.ideas.every((i) => typeof i.matchScore === 'number')).toBe(true);
 
   const kertas = applyManualMaterialSelection('Kertas');
   expect(kertas.mat).toBeNull();

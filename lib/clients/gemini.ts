@@ -1,10 +1,17 @@
 import 'server-only';
 import { GoogleGenAI } from '@google/genai';
+import {
+  classifyHttpStatusForRotation,
+  collectKeysFromEnv,
+  executeWithKeyRotation,
+  RotatingKeyPool,
+} from '@/lib/ai/key-rotation';
 import type { ChatOptions, GroqMessage } from './groq';
 
 /**
- * Klien Gemini multimodal server-side (`@google/genai`).
- * Memakai `gemini-4-hydrogen` untuk analisis gambar & teks terstruktur tanpa membocorkan kunci ke klien.
+ * Klien Gemini Text server-side (`@google/genai`) dengan rotasi API Key otomatis (Round-Robin + Cooldown).
+ * Memakai `gemini-4-hydrogen` untuk saran teks pengolahan barang, assistant, dan listing.
+ * Pengenalan gambar tidak memakai Gemini Vision, melainkan Computer Vision jurnal internasional.
  */
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 
@@ -18,9 +25,10 @@ export class GeminiClientError extends Error {
   }
 }
 
-function createClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new GeminiClientError('config');
+const globalForGeminiPool = globalThis as typeof globalThis & { __rupaGeminiKeyPool?: RotatingKeyPool };
+const geminiPool = (globalForGeminiPool.__rupaGeminiKeyPool ??= new RotatingKeyPool(60_000));
+
+function createClient(apiKey: string): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
@@ -31,87 +39,67 @@ function createClient(): GoogleGenAI {
   });
 }
 
-function parseImageDataUrl(imageDataUrlOrBase64: string): { mimeType: string; data: string } {
-  const match = imageDataUrlOrBase64.match(/^data:([^;]+);base64,([\s\S]+)$/);
-  if (match) {
-    return {
-      mimeType: match[1] || 'image/jpeg',
-      data: match[2],
-    };
-  }
-  return {
-    mimeType: 'image/jpeg',
-    data: imageDataUrlOrBase64,
-  };
-}
-
 function extractStatus(err: unknown): number | undefined {
   if (err && typeof err === 'object') {
-    const e = err as { status?: unknown; code?: unknown };
+    const e = err as { status?: unknown; code?: unknown; message?: unknown };
     if (typeof e.status === 'number') return e.status;
     if (typeof e.code === 'number') return e.code;
+    const msg = typeof e.message === 'string' ? e.message : '';
+    if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) return 429;
+    if (/403|PERMISSION_DENIED/i.test(msg)) return 403;
+    if (/401|UNAUTHENTICATED|API_KEY_INVALID/i.test(msg)) return 401;
   }
   return undefined;
 }
 
+export function getGeminiKeys(): string[] {
+  return collectKeysFromEnv(process.env, 'GEMINI');
+}
+
 export const gemini = {
+  hasKeys(): boolean {
+    return getGeminiKeys().length > 0;
+  },
+
   async chat(messages: GroqMessage[], opts: ChatOptions = {}): Promise<string> {
-    const ai = createClient();
+    const keys = getGeminiKeys();
+    if (!keys.length) throw new GeminiClientError('config');
+
     const systemParts = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
     const contents = messages
       .filter((m) => m.role !== 'system')
       .map((m) => (m.role === 'assistant' ? `Asisten: ${m.content}` : m.content))
       .join('\n\n');
+    const model = opts.model || process.env.GEMINI_TEXT_MODEL || DEFAULT_GEMINI_MODEL;
 
-    try {
-      const response = await ai.models.generateContent({
-        model: opts.model || process.env.GEMINI_TEXT_MODEL || DEFAULT_GEMINI_MODEL,
-        contents: contents || 'Halo',
-        config: {
-          ...(systemParts ? { systemInstruction: systemParts } : {}),
-          ...(opts.json ? { responseMimeType: 'application/json' } : {}),
-        },
-      });
-      const text = response.text?.trim();
-      if (!text) throw new GeminiClientError('format');
-      return text;
-    } catch (err) {
-      if (err instanceof GeminiClientError) throw err;
-      throw new GeminiClientError('http', extractStatus(err));
-    }
-  },
-
-  async vision(imageDataUrlOrBase64: string, prompt: string, opts: ChatOptions = {}): Promise<string> {
-    const ai = createClient();
-    const { mimeType, data } = parseImageDataUrl(imageDataUrlOrBase64);
-    const model = opts.model || process.env.GEMINI_VISION_MODEL || DEFAULT_GEMINI_MODEL;
-
-    try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType,
-                data,
-              },
+    return executeWithKeyRotation(
+      keys,
+      geminiPool,
+      async (apiKey) => {
+        const ai = createClient(apiKey);
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents: contents || 'Halo',
+            config: {
+              ...(systemParts ? { systemInstruction: systemParts } : {}),
+              ...(opts.json ? { responseMimeType: 'application/json' } : {}),
             },
-            {
-              text: prompt,
-            },
-          ],
-        },
-        config: {
-          responseMimeType: opts.json === false ? undefined : 'application/json',
-        },
-      });
-      const text = response.text?.trim();
-      if (!text) throw new GeminiClientError('format');
-      return text;
-    } catch (err) {
-      if (err instanceof GeminiClientError) throw err;
-      throw new GeminiClientError('http', extractStatus(err));
-    }
+          });
+          const text = response.text?.trim();
+          if (!text) throw new GeminiClientError('format');
+          return text;
+        } catch (err) {
+          if (err instanceof GeminiClientError) throw err;
+          throw new GeminiClientError('http', extractStatus(err));
+        }
+      },
+      (err) => {
+        if (err instanceof GeminiClientError && err.kind === 'http') {
+          return classifyHttpStatusForRotation(err.status);
+        }
+        return { rotate: true, cooldownMs: 15_000, reason: 'transient' };
+      },
+    );
   },
 };

@@ -26,11 +26,34 @@ class Settings:
     vision_backbone: str = os.getenv("VISION_BACKBONE", "efficientnet_v2_s").strip().lower()
 
     # ==========================================================
-    # KONFIGURASI LLM TEKS OPSIONAL (HANYA UNTUK COPYWRITING / TEKS)
+    # KONFIGURASI LLM TEKS OPSIONAL (HANYA UNTUK SARAN TEKS / COPYWRITING)
     # ==========================================================
     api_key: str = os.getenv("GROQ_API_KEY", "")
     base_url: str = os.getenv("OPENAI_COMPATIBLE_BASE_URL", "https://api.groq.com/openai/v1")
     default_text_model: str = "openai/gpt-oss-120b"
+    gemini_text_model: str = os.getenv("GEMINI_TEXT_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
+
+    @staticmethod
+    def _collect_keys(prefix: str) -> list[str]:
+        seen: set[str] = set()
+        out: list[str] = []
+        raw_sources = [os.getenv(f"{prefix}_API_KEYS", ""), os.getenv(f"{prefix}_API_KEY", "")]
+        raw_sources.extend(os.getenv(f"{prefix}_API_KEY_{i}", "") for i in range(1, 21))
+        for raw in raw_sources:
+            for part in raw.replace(",", " ").replace(";", " ").split():
+                k = part.strip()
+                if k and k not in seen:
+                    seen.add(k)
+                    out.append(k)
+        return out
+
+    @property
+    def groq_api_keys(self) -> list[str]:
+        return self._collect_keys("GROQ")
+
+    @property
+    def gemini_api_keys(self) -> list[str]:
+        return self._collect_keys("GEMINI")
 
     @property
     def text_model(self) -> str:

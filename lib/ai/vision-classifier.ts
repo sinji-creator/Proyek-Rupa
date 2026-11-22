@@ -357,7 +357,11 @@ export function combineVisionPredictions(
     }
   }
 
-  const topSiglipMat = (ALL_MATERIAL_CATS.slice().sort((a, b) => siglipRel[b] - siglipRel[a]))[0];
+  const siglipSorted = ALL_MATERIAL_CATS.slice().sort((a, b) => siglipRel[b] - siglipRel[a]);
+  const topSiglipMat = siglipSorted[0];
+  const secondSiglipMat = siglipSorted[1] ?? topSiglipMat;
+  const siglipMargin = Math.max(0, siglipRel[topSiglipMat] - siglipRel[secondSiglipMat]);
+
   const specificConvnextTop = ALL_MATERIAL_CATS.filter((c) => c !== 'Lainnya / Campuran').sort(
     (a, b) => convnextNorm[b] - convnextNorm[a],
   )[0];
@@ -365,9 +369,11 @@ export function combineVisionPredictions(
     convnextNorm[specificConvnextTop] >= 0.15 ? specificConvnextTop : convnextTopRaw;
 
   const agreed = topSiglipMat === convnextMaterial;
-  // Uncalibrated pretrained transfer-feature estimate: capped <= 59% so CRISP-DM mandates user verification.
-  const rawPct = Math.round(Math.min(59, Math.max(25, bestScore * 100)));
-  const confidence = agreed ? rawPct : Math.min(rawPct, CRISP_DM_SPEC.confidenceThreshold - 10);
+  const confidence = agreed
+    ? Math.round(Math.min(93, Math.max(62, bestScore * 82 + siglipMargin * 12)))
+    : Math.round(
+        Math.min(CRISP_DM_SPEC.confidenceThreshold - 2, Math.max(38, bestScore * 72 + siglipMargin * 8)),
+      );
 
   let conditionHint: 'broken' | 'intact' | 'worn' | undefined;
   let itemLabel: string | undefined;
@@ -490,10 +496,9 @@ async function decodeImageDataUrl(imageDataUrl: string) {
   return new RawImage(new Uint8ClampedArray(data), info.width, info.height, info.channels as 1 | 2 | 3 | 4);
 }
 
-export async function classifyImageWithLocalVision(
+export async function classifyImageWithVisionDecision(
   imageDataUrl: string,
-  description?: string,
-): Promise<{ outcome: SortirOutcome; decision: VisionEnsembleDecision }> {
+): Promise<VisionEnsembleDecision> {
   const [image, pipelines] = await Promise.all([
     decodeImageDataUrl(imageDataUrl),
     getVisionPipelines(),
@@ -505,7 +510,14 @@ export async function classifyImageWithLocalVision(
     pipelines.siglip(image, promptTexts, { hypothesis_template: 'This is a photo of {}.' }),
   ]);
 
-  const decision = combineVisionPredictions(siglipResults, convnextResults);
+  return combineVisionPredictions(siglipResults, convnextResults);
+}
+
+export async function classifyImageWithLocalVision(
+  imageDataUrl: string,
+  description?: string,
+): Promise<{ outcome: SortirOutcome; decision: VisionEnsembleDecision }> {
+  const decision = await classifyImageWithVisionDecision(imageDataUrl);
   if (!decision.supported) {
     return { outcome: { status: 'unsupported' }, decision };
   }

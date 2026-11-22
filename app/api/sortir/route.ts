@@ -1,10 +1,10 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { gemini } from '@/lib/clients/gemini';
-import { groq } from '@/lib/clients/groq';
 import { CRISP_DM_SPEC, pythonSortirToOutcome } from '@/lib/ai/crisp-dm';
+import { generateSortirOutcomeWithAdvice } from '@/lib/ai/sortir-advice';
 import { analyzeSortirWithLlm, fallbackSortirAnalysis, type SortirDeps } from '@/lib/ai/sortir-llm';
 import { extractJsonObject, SortirRequestSchema } from '@/lib/ai/sortir-schema';
-import { classifyImageWithLocalVision, LOCAL_CV_ARCHITECTURE } from '@/lib/ai/vision-classifier';
+import { classifyImageWithVisionDecision, LOCAL_CV_ARCHITECTURE } from '@/lib/ai/vision-classifier';
+import { hasAnyTextLlmKey, rotatedTextChat } from '@/lib/clients/text-router';
 import { createRateLimiter } from '@/lib/rate-limit';
 import type { SortirOutcome } from '@/types/ai';
 
@@ -49,18 +49,14 @@ async function tryPythonBackend(imageDataUrl: string | undefined, description: s
   }
 }
 
-function buildTextDeps(): { primary: SortirDeps; secondary: SortirDeps | null; providerName: string } | null {
-  const hasGroq = Boolean(process.env.GROQ_API_KEY?.trim());
-  const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
-  const blockedVision = async (): Promise<string> => {
-    throw new Error('Vision LLM tidak digunakan untuk analisis gambar.');
+function buildTextDeps(): SortirDeps | null {
+  if (!hasAnyTextLlmKey()) return null;
+  return {
+    vision: async () => {
+      throw new Error('Vision LLM tidak digunakan untuk analisis gambar.');
+    },
+    chat: rotatedTextChat,
   };
-  const groqDeps: SortirDeps = { vision: blockedVision, chat: groq.chat };
-  const geminiDeps: SortirDeps = { vision: blockedVision, chat: gemini.chat };
-
-  if (hasGroq) return { primary: groqDeps, secondary: hasGemini ? geminiDeps : null, providerName: 'groq_text' };
-  if (hasGemini) return { primary: geminiDeps, secondary: null, providerName: 'gemini_text' };
-  return null;
 }
 
 export async function POST(request: NextRequest) {
@@ -95,12 +91,20 @@ export async function POST(request: NextRequest) {
     return NextResponse.json<SortirOutcome>(pyOutcome);
   }
 
-  // 2. Untuk input FOTO: gunakan murni Computer Vision lokal (ConvNeXt-Tiny + SigLIP-ViT-B/16), TANPA Groq/Gemini Vision.
+  // 2. Untuk input FOTO:
+  //    Tahap A: Pengenalan gambar murni oleh Computer Vision jurnal internasional (ConvNeXt-Tiny + SigLIP-ViT-B/16).
+  //    Tahap B: Penulisan saran pengolahan barang oleh Gemini & Groq Text LLM dengan rotasi API key otomatis.
   if (hasImage) {
     try {
-      const { outcome, decision } = await classifyImageWithLocalVision(req.imageDataUrl!, req.description);
+      const decision = await classifyImageWithVisionDecision(req.imageDataUrl!);
+      const { outcome, advicePath } = await generateSortirOutcomeWithAdvice(
+        decision,
+        req.description,
+        hasAnyTextLlmKey() ? rotatedTextChat : null,
+      );
       log('reply', {
         path: 'local_cv',
+        advicePath,
         model: LOCAL_CV_ARCHITECTURE,
         category: decision.category,
         confidence: decision.confidence,
@@ -125,27 +129,18 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  // 3. Untuk input TEKS saja (tanpa foto): gunakan LLM teks opsional atau aturan teks lokal.
-  const textProviders = buildTextDeps();
-  if (!textProviders) {
+  // 3. Untuk input TEKS saja (tanpa foto): gunakan router teks Groq/Gemini dengan rotasi key otomatis.
+  const textDeps = buildTextDeps();
+  if (!textDeps) {
     log('reply', { path: 'fallback_text', ms: Date.now() - started });
     return NextResponse.json<SortirOutcome>(fallbackSortirAnalysis(req.description!));
   }
 
   try {
-    const res = await analyzeSortirWithLlm({ description: req.description }, textProviders.primary);
-    log('reply', { path: res.path, provider: textProviders.providerName, status: res.outcome.status, ms: Date.now() - started });
+    const res = await analyzeSortirWithLlm({ description: req.description }, textDeps);
+    log('reply', { path: res.path, provider: 'rotated_text_router', status: res.outcome.status, ms: Date.now() - started });
     return NextResponse.json<SortirOutcome>(res.outcome);
   } catch {
-    if (textProviders.secondary) {
-      try {
-        const res2 = await analyzeSortirWithLlm({ description: req.description }, textProviders.secondary);
-        log('reply', { path: res2.path, provider: 'secondary_text', status: res2.outcome.status, ms: Date.now() - started });
-        return NextResponse.json<SortirOutcome>(res2.outcome);
-      } catch {
-        /* fall through to deterministic text rules */
-      }
-    }
     log('reply', { path: 'fallback_text', ms: Date.now() - started });
     return NextResponse.json<SortirOutcome>(fallbackSortirAnalysis(req.description!));
   }

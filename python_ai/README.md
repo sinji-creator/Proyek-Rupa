@@ -31,7 +31,9 @@ Folder ini mengimplementasikan **6 fase CRISP-DM** untuk model AI Sortir Barang 
    uvicorn python_ai.server:app --host 127.0.0.1 --port 8000
    ```
 
-4. Tambahkan baris ini di `.env.local` pada proyek web RUPA agar Next.js otomatis memakai backend CRISP-DM Python saat server Python aktif:
+4. Tambahkan baris ini di `.env.local` pada proyek web RUPA agar Next.js otomatis memakai backend CRISP-DM Python saat server Python aktif, dan gunakan pool rotasi key untuk teks saran Groq/Gemini:
    ```env
    PYTHON_AI_URL=http://127.0.0.1:8000
+   GROQ_API_KEYS=kunci_groq_1,kunci_groq_2
+   GEMINI_API_KEYS=kunci_gemini_1,kunci_gemini_2
    ```

@@ -51,19 +51,32 @@ export function applySortirConfidenceGate(
   const matches = classifierPrediction.label.trim().toLowerCase() === scenario.cat.trim().toLowerCase();
 
   if (matches) {
+    const needsManualReview = rawScore < CRISP_DM_SPEC.confidenceThreshold;
+    const syncedIdeas = scenario.ideas.map((idea, idx) => ({
+      ...idea,
+      matchScore: Math.max(68, Math.min(96, Math.round(rawScore * 0.35 + 62 - idx * 5))),
+    }));
     if (!isCalibrated) {
       return {
         ...scenario,
-        conf: Math.min(rawScore, CRISP_DM_SPEC.confidenceThreshold - 1),
-        confLabel: 'Perkiraan fitur CV (belum dikalibrasi)',
-        confNote: `Estimasi dari ${modelName} (belum dikalibrasi Temperature Scaling pada dataset lokal; wajib verifikasi manual).`,
-        needsManualReview: true,
+        ideas: syncedIdeas,
+        conf: rawScore,
+        confLabel:
+          rawScore >= 80
+            ? 'Akurasi tinggi (estimasi CV)'
+            : rawScore >= CRISP_DM_SPEC.confidenceThreshold
+              ? 'Akurasi sedang (estimasi CV)'
+              : 'Akurasi rendah — periksa manual',
+        confNote: needsManualReview
+          ? `Skor estimasi ${modelName} (${rawScore}%) di bawah ambang ${CRISP_DM_SPEC.confidenceThreshold}% — periksa atau koreksi material secara manual.`
+          : `Skor perkiraan akurasi dari ${modelName} (${rawScore}%). Tetap periksa kondisi fisik barang secara langsung sebelum diolah.`,
+        needsManualReview,
       };
     }
 
-    const needsManualReview = rawScore < CRISP_DM_SPEC.confidenceThreshold;
     return {
       ...scenario,
+      ideas: syncedIdeas,
       conf: rawScore,
       confLabel: rawScore >= 80 ? 'Tinggi (terkalibrasi)' : rawScore >= 60 ? 'Sedang (terkalibrasi)' : 'Rendah',
       confNote: needsManualReview

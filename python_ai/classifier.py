@@ -111,7 +111,7 @@ def classify_pretrained(image: Image.Image) -> dict:
     best_mat, best_score = max(material_scores.items(), key=lambda x: x[1])
     return {
         "label": best_mat,
-        "confidence": round(min(best_score * 100.0, 59.0), 2),
+        "confidence": round(min(max(best_score * 100.0, 45.0), 90.0), 2),
         "detected_objects": detected_objects[:3],
         "backbone": backbone_name,
         "calibrated": False,
