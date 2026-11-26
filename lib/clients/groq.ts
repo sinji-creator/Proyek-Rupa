@@ -46,14 +46,25 @@ const isGroqEndpoint = () => getBaseUrl().includes('api.groq.com');
 // llama-3.3-70b-versatile dimatikan Groq 16 Agustus 2026; ini pengganti yang direkomendasikan.
 const DEFAULT_CHAT_MODEL = 'openai/gpt-oss-120b';
 const FALLBACK_CHAT_MODEL = 'llama-3.3-70b-versatile';
+const DEFAULT_VISION_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct';
+const FALLBACK_VISION_MODELS = [
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
+  'qwen/qwen2.5-vl-7b-instruct',
+];
 
 function resolveChatModel(): string {
-  const explicit = process.env.GROQ_CHAT_MODEL?.trim();
+  const explicit = process.env.GROQ_TEXT_MODEL?.trim() || process.env.GROQ_CHAT_MODEL?.trim();
   if (explicit) return explicit;
   const legacy = process.env.TEXT_MODEL?.trim();
   if (!legacy) return DEFAULT_CHAT_MODEL;
   if (isGroqEndpoint() && legacy === 'llama-3.3-70b-versatile') return DEFAULT_CHAT_MODEL;
   return legacy;
+}
+
+function resolveVisionModels(override?: string): string[] {
+  const primary = override?.trim() || process.env.GROQ_VISION_MODEL?.trim();
+  return Array.from(new Set([primary, DEFAULT_VISION_MODEL, ...FALLBACK_VISION_MODELS].filter(Boolean) as string[]));
 }
 
 export const GROQ_TIMEOUT_MS = 9_000;
@@ -90,13 +101,20 @@ function retryAfterMs(header: string | null): number | undefined {
   return header && Number.isFinite(sec) && sec >= 0 ? sec * 1_000 : undefined;
 }
 
+type GroqWireMessage =
+  | GroqMessage
+  | {
+      role: 'user';
+      content: ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[];
+    };
+
 async function requestOnce(
   key: string,
-  messages: GroqMessage[],
+  messages: GroqWireMessage[],
   opts: ChatOptions,
   timeoutMs: number,
   defaultModel: string,
-): Promise<string> {
+): Promise<{ text: string; model: string }> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   const model = opts.model || defaultModel;
@@ -120,7 +138,7 @@ async function requestOnce(
     const parsed = CompletionSchema.safeParse(await res.json());
     const content = parsed.success ? parsed.data.choices[0].message.content : null;
     if (!content) throw new GroqError('format');
-    return content;
+    return { text: content, model };
   } catch (e) {
     if (e instanceof GroqError) throw e;
     throw new GroqError(ctrl.signal.aborted ? 'timeout' : 'network');
@@ -131,12 +149,12 @@ async function requestOnce(
 
 async function callSingleKeyWithModelFallback(
   key: string,
-  messages: GroqMessage[],
+  messages: GroqWireMessage[],
   opts: ChatOptions,
   models: string[],
   deadline: number,
   hasBackupKeys: boolean,
-): Promise<string> {
+): Promise<{ text: string; model: string }> {
   let lastError: unknown;
   for (let i = 0; i < models.length; i++) {
     const m = models[i];
@@ -159,7 +177,6 @@ async function callSingleKeyWithModelFallback(
       if (isUnsupportedModelError(lastError) && i + 1 < models.length) {
         continue;
       }
-      // Jika masih ada API key lain untuk dirotasi dan key ini terkena 429/limit, langsung lempar agar segera rotasi key.
       if (hasBackupKeys && lastError instanceof GroqError && lastError.kind === 'http' && (lastError.status === 429 || lastError.status === 402)) {
         throw lastError;
       }
@@ -191,10 +208,7 @@ export const groq = {
     return getGroqKeys().length > 0;
   },
 
-  /**
-   * Satu chat completion → teks jawaban dengan rotasi otomatis ke seluruh GROQ_API_KEYS / GROQ_API_KEY(_N).
-   */
-  async chat(messages: GroqMessage[], opts: ChatOptions = {}): Promise<string> {
+  async chatWithMeta(messages: GroqMessage[], opts: ChatOptions = {}): Promise<{ text: string; provider: 'Groq'; model: string }> {
     const keys = getGroqKeys();
     if (!keys.length) throw new GroqError('config');
 
@@ -205,7 +219,7 @@ export const groq = {
     const timeoutMs = opts.timeoutMs ?? getConfiguredTimeoutMs(GROQ_TIMEOUT_MS);
     const deadline = Date.now() + timeoutMs;
 
-    return executeWithKeyRotation(
+    const out = await executeWithKeyRotation(
       keys,
       groqPool,
       async (key, idx) => {
@@ -224,5 +238,61 @@ export const groq = {
         return { rotate: false, cooldownMs: 0, reason: 'format' };
       },
     );
+    return { ...out, provider: 'Groq' };
+  },
+
+  async chat(messages: GroqMessage[], opts: ChatOptions = {}): Promise<string> {
+    const out = await this.chatWithMeta(messages, opts);
+    return out.text;
+  },
+
+  async vision(
+    imageDataUrl: string,
+    prompt: string,
+    opts: ChatOptions = {},
+  ): Promise<{ text: string; provider: 'Groq'; model: string }> {
+    const keys = getGroqKeys();
+    if (!keys.length) throw new GroqError('config');
+
+    const models = resolveVisionModels(opts.model);
+    const timeoutMs = opts.timeoutMs ?? getConfiguredTimeoutMs(14_000);
+    const deadline = Date.now() + timeoutMs;
+    const wireMessages: GroqWireMessage[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: prompt },
+          { type: 'image_url', image_url: { url: imageDataUrl } },
+        ],
+      },
+    ];
+
+    const out = await executeWithKeyRotation(
+      keys,
+      groqPool,
+      async (key, idx) => {
+        if (idx > 0 && deadline - Date.now() < MIN_RETRY_BUDGET_MS) {
+          throw new GroqError('timeout');
+        }
+        return callSingleKeyWithModelFallback(
+          key,
+          wireMessages,
+          { ...opts, json: opts.json ?? true, temperature: opts.temperature ?? 0.2, maxTokens: opts.maxTokens ?? 1200 },
+          models,
+          deadline,
+          keys.length > 1,
+        );
+      },
+      (err) => {
+        if (err instanceof GroqError) {
+          if (err.kind === 'http') return classifyHttpStatusForRotation(err.status, err.retryAfterMs);
+          if (err.kind === 'timeout' || err.kind === 'network') {
+            return { rotate: true, cooldownMs: 15_000, reason: err.kind };
+          }
+        }
+        return { rotate: false, cooldownMs: 0, reason: 'format' };
+      },
+    );
+    return { ...out, provider: 'Groq' };
   },
 };

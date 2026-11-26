@@ -56,12 +56,18 @@ export function getGeminiKeys(): string[] {
   return collectKeysFromEnv(process.env, 'GEMINI');
 }
 
+function parseImageDataUrl(dataUrl: string): { mimeType: string; data: string } | null {
+  const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec((dataUrl || '').trim());
+  if (!m) return null;
+  return { mimeType: m[1], data: m[2] };
+}
+
 export const gemini = {
   hasKeys(): boolean {
     return getGeminiKeys().length > 0;
   },
 
-  async chat(messages: GroqMessage[], opts: ChatOptions = {}): Promise<string> {
+  async chatWithMeta(messages: GroqMessage[], opts: ChatOptions = {}): Promise<{ text: string; provider: 'Gemini'; model: string }> {
     const keys = getGeminiKeys();
     if (!keys.length) throw new GeminiClientError('config');
 
@@ -70,9 +76,9 @@ export const gemini = {
       .filter((m) => m.role !== 'system')
       .map((m) => (m.role === 'assistant' ? `Asisten: ${m.content}` : m.content))
       .join('\n\n');
-    const model = opts.model || process.env.GEMINI_TEXT_MODEL || DEFAULT_GEMINI_MODEL;
+    const model = opts.model || process.env.GEMINI_TEXT_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
 
-    return executeWithKeyRotation(
+    const text = await executeWithKeyRotation(
       keys,
       geminiPool,
       async (apiKey) => {
@@ -86,9 +92,9 @@ export const gemini = {
               ...(opts.json ? { responseMimeType: 'application/json' } : {}),
             },
           });
-          const text = response.text?.trim();
-          if (!text) throw new GeminiClientError('format');
-          return text;
+          const out = response.text?.trim();
+          if (!out) throw new GeminiClientError('format');
+          return out;
         } catch (err) {
           if (err instanceof GeminiClientError) throw err;
           throw new GeminiClientError('http', extractStatus(err));
@@ -101,5 +107,59 @@ export const gemini = {
         return { rotate: true, cooldownMs: 15_000, reason: 'transient' };
       },
     );
+    return { text, provider: 'Gemini', model };
+  },
+
+  async chat(messages: GroqMessage[], opts: ChatOptions = {}): Promise<string> {
+    const out = await this.chatWithMeta(messages, opts);
+    return out.text;
+  },
+
+  async vision(
+    imageDataUrl: string,
+    prompt: string,
+    opts: ChatOptions = {},
+  ): Promise<{ text: string; provider: 'Gemini'; model: string }> {
+    const keys = getGeminiKeys();
+    if (!keys.length) throw new GeminiClientError('config');
+    const parsedImg = parseImageDataUrl(imageDataUrl);
+    if (!parsedImg) throw new GeminiClientError('format');
+
+    const model = opts.model || process.env.GEMINI_VISION_MODEL?.trim() || process.env.GEMINI_TEXT_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+
+    const text = await executeWithKeyRotation(
+      keys,
+      geminiPool,
+      async (apiKey) => {
+        const ai = createClient(apiKey);
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents: {
+              parts: [
+                { inlineData: { mimeType: parsedImg.mimeType, data: parsedImg.data } },
+                { text: prompt },
+              ],
+            },
+            config: {
+              responseMimeType: 'application/json',
+            },
+          });
+          const out = response.text?.trim();
+          if (!out) throw new GeminiClientError('format');
+          return out;
+        } catch (err) {
+          if (err instanceof GeminiClientError) throw err;
+          throw new GeminiClientError('http', extractStatus(err));
+        }
+      },
+      (err) => {
+        if (err instanceof GeminiClientError && err.kind === 'http') {
+          return classifyHttpStatusForRotation(err.status);
+        }
+        return { rotate: true, cooldownMs: 15_000, reason: 'transient' };
+      },
+    );
+    return { text, provider: 'Gemini', model };
   },
 };

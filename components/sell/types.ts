@@ -1,8 +1,10 @@
+import type { ListingAiMeta } from '@/types/ai';
 import type { ListingDraft } from '@/types/product';
 
 /** State UI halaman Jual (di luar draf listing yang diterbitkan). */
 export interface SellUi {
   step: number;
+  titlePrimary: string;
   titleSugs: string[];
   titleLoading: boolean;
   recCat: string;
@@ -10,6 +12,7 @@ export interface SellUi {
   tagInput: string;
   descLoading: boolean;
   kwLoading: boolean;
+  aiMeta: ListingAiMeta | null;
   calcMat: string;
   calcHours: string;
   calcRate: string;

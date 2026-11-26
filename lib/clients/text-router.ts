@@ -55,7 +55,56 @@ export async function rotatedTextChat(messages: GroqMessage[], opts: ChatOptions
       return provider === 'groq' ? await groq.chat(messages, opts) : await gemini.chat(messages, opts);
     } catch (err) {
       lastError = err;
-      // Langsung failover ke provider berikutnya (beserta seluruh pool key-nya) kalau provider ini gagal/habis kuota.
+    }
+  }
+
+  throw lastError;
+}
+
+/**
+ * Sesuai listing.py terbaru: Groq menjadi provider utama dan Gemini cadangan otomatis,
+ * mengembalikan nama provider & model untuk ditampilkan di output.
+ */
+export async function groqFirstTextChatWithMeta(
+  messages: GroqMessage[],
+  opts: ChatOptions = {},
+): Promise<{ text: string; provider: 'Groq' | 'Gemini'; model: string }> {
+  const providers: ProviderName[] = [];
+  if (getGroqKeys().length > 0) providers.push('groq');
+  if (getGeminiKeys().length > 0) providers.push('gemini');
+  if (!providers.length) throw new GroqError('config');
+
+  let lastError: unknown;
+  for (const provider of providers) {
+    try {
+      return provider === 'groq' ? await groq.chatWithMeta(messages, opts) : await gemini.chatWithMeta(messages, opts);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw lastError;
+}
+
+/**
+ * Sesuai sortir.py terbaru: Groq Vision menjadi provider utama dan Gemini Vision cadangan otomatis.
+ */
+export async function rotatedVision(
+  imageDataUrl: string,
+  prompt: string,
+  opts: ChatOptions = {},
+): Promise<{ text: string; provider: 'Groq' | 'Gemini'; model: string }> {
+  const providers: ProviderName[] = [];
+  if (getGroqKeys().length > 0) providers.push('groq');
+  if (getGeminiKeys().length > 0) providers.push('gemini');
+  if (!providers.length) throw new GroqError('config');
+
+  let lastError: unknown;
+  for (const provider of providers) {
+    try {
+      return provider === 'groq' ? await groq.vision(imageDataUrl, prompt, opts) : await gemini.vision(imageDataUrl, prompt, opts);
+    } catch (err) {
+      lastError = err;
     }
   }
 

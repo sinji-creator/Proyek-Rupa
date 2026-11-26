@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { hasAnyTextLlmKey, rotatedTextChat } from '@/lib/clients/text-router';
+import { groqFirstTextChatWithMeta, hasAnyTextLlmKey, rotatedTextChat } from '@/lib/clients/text-router';
 import { CRISP_DM_SPEC, pythonListingToResponse } from '@/lib/ai/crisp-dm';
 import { ListingAssistRequestSchema, runListingAssistWithLlm, type ListingAssistRequest } from '@/lib/ai/listing-llm';
 import { extractJsonObject } from '@/lib/ai/sortir-schema';
@@ -63,13 +63,15 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(pyResult);
   }
 
-  const chat = hasAnyTextLlmKey()
+  const hasKeys = hasAnyTextLlmKey();
+  const chat = hasKeys
     ? rotatedTextChat
     : async () => {
         throw new Error('no_key');
       };
+  const chatWithMeta = hasKeys ? groqFirstTextChatWithMeta : undefined;
 
-  const result = await runListingAssistWithLlm(parsed.data, { chat });
+  const result = await runListingAssistWithLlm(parsed.data, { chat, chatWithMeta });
   console.info(JSON.stringify({ scope: 'listing-assist', v: CRISP_DM_SPEC.version, task: result.task, path: result.path, ms: Date.now() - started }));
   return NextResponse.json(result);
 }

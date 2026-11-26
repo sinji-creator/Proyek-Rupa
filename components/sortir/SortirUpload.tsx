@@ -179,12 +179,30 @@ export function SortirPreview({
 }
 
 /** Tangkapan layar / bukan foto barang fisik. */
-export function SortirUnsupported({ onRemove, onManual }: { onRemove: () => void; onManual: () => void }) {
+export function SortirUnsupported({
+  warnings = [],
+  reason = '',
+  onRemove,
+  onManual,
+}: {
+  warnings?: string[];
+  reason?: string;
+  onRemove: () => void;
+  onManual: () => void;
+}) {
   return (
     <div className="state-card" role="alert">
       <span className="state-ic"><Icon name="imageOff" size="l" /></span>
       <h2 className="h2">Foto ini belum bisa kami analisis</h2>
-      <p className="muted">Sepertinya ini tangkapan layar atau bukan foto barang fisik. AI Sortir bekerja paling baik dengan satu barang nyata yang difoto utuh dengan cahaya cukup.</p>
+      <p className="muted">
+        {reason || 'Sepertinya ini tangkapan layar atau bukan foto barang fisik. AI Sortir hanya dapat menganalisis gambar barang fisik nyata.'}
+      </p>
+      {warnings.length ? (
+        <div className="warn-box" role="note" style={{ textAlign: 'left', width: '100%' }}>
+          <Icon name="warn" />
+          <ul>{warnings.map((w) => <li key={w}>{w}</li>)}</ul>
+        </div>
+      ) : null}
       <div className="row gap-8 wrapf">
         <button type="button" className="btn btn-primary" onClick={onRemove}>Unggah foto lain</button>
         <button type="button" className="btn btn-secondary" onClick={onManual}>Jelaskan dengan teks</button>
@@ -209,7 +227,7 @@ export function SortirError({ errMsg, onRetry, onManual, onRemove }: { errMsg?: 
   );
 }
 
-/** Jika layanan vision tidak aktif atau gagal dan tidak ada keterangan teks → pengguna memilih jenis material atau coba ulang. */
+/** Jika layanan vision tidak aktif atau gagal → pengguna memilih jenis material manual atau coba ulang. */
 export function SortirUploadChoice({
   vis, reason, onRetry, onPick, onRemove,
 }: {
@@ -226,7 +244,7 @@ export function SortirUploadChoice({
         <span className="tag tag-est" style={{ alignSelf: 'flex-start' }}>Pilih material manual</span>
         <h2 className="h2">Fotomu terunggah — pilih kategori material barang ini</h2>
         <p className="muted">
-          {reason || 'Model Computer Vision lokal (ConvNeXt-Tiny + SigLIP / EfficientNetV2) belum dapat memproses gambar ini. Anda bisa mencoba ulang atau memilih kategori material yang paling sesuai di bawah.'}
+          {reason || 'Layanan Vision API (Groq Vision / Gemini Vision) belum aktif atau gagal memproses foto ini. Anda dapat mencoba ulang atau memilih kategori material yang paling sesuai di bawah.'}
         </p>
         <div className="chips">
           {UPLOAD_PICKS.map(([k, l]) => (

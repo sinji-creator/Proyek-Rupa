@@ -4,7 +4,7 @@ import { confidenceClass, LOW_PICKS } from '@/lib/ai/sortir-engine';
 import { SourceVisual, type SourceVis } from './SourceVisual';
 import type { SortirMaterialCategory, SortirScenario, SortirSource } from '@/types/ai';
 
-/** Langkah 2 — hasil identifikasi, angka akurasi prediksi yang jelas, peringatan keamanan, serta ringkasan saran upcycle. */
+/** Langkah 2 — hasil klasifikasi gambar AI Sortir sesuai struktur output `sortir.py` terbaru (tanpa rekomendasi upcycle/DIY). */
 export function SortirResult({
   S, vis, src, picked, correcting, onToggleCorrect, onPick, onNext,
 }: {
@@ -19,10 +19,14 @@ export function SortirResult({
 }) {
   const isLlm = S.sourcePath === 'llm';
   const isFallback = S.sourcePath === 'fallback';
+  const providerSummary = S.visionProvider
+    ? `${S.visionProvider} Vision${S.visionBackbone ? ` (${S.visionBackbone})` : ''}`
+    : 'Vision API (Groq / Gemini fallback)';
+
   const srcNote = !src
     ? ''
     : isLlm
-      ? (src.kind === 'upload' ? 'Analisis Computer Vision (ConvNeXt-Tiny + SigLIP / EfficientNetV2 CRISP-DM) + saran teks AI.' : 'Analisis deskripsi teks dengan AI.')
+      ? (src.kind === 'upload' ? `Analisis gambar via ${providerSummary}.` : 'Analisis deskripsi teks.')
       : isFallback
         ? (picked ? 'Material dipilih manual olehmu.' : 'Analisis aturan teks berdasarkan deskripsi.')
         : src.kind === 'manual'
@@ -30,6 +34,7 @@ export function SortirResult({
           : 'Analisis foto contoh (simulasi).';
 
   const scoreValue = S.conf ?? (picked ? 100 : 65);
+  const detectedObjects = S.detectedObjects || [];
 
   return (
     <div className="res">
@@ -40,8 +45,16 @@ export function SortirResult({
       <div className="res-main">
         <div className="col gap-8">
           <div className="row gap-8 wrapf center">
-            <span className="tag tag-ai">Perkiraan AI{isFallback && !picked ? ' · aturan' : ''}</span>
-            <span className="tag tag-data">Akurasi prediksi {scoreValue}%</span>
+            <span className="tag tag-ai">
+              {picked
+                ? 'Dipilih manual'
+                : S.visionProvider
+                  ? `${S.visionProvider} Vision`
+                  : `Perkiraan AI${isFallback ? ' · aturan' : ''}`}
+            </span>
+            <span className="tag tag-data">Confidence {scoreValue}%</span>
+            {S.visionBackbone && !picked ? <span className="tag tag-est">{S.visionBackbone}</span> : null}
+            {S.crispDmVersion ? <span className="tag tag-est">{S.crispDmVersion}</span> : null}
             {S.needsManualReview && !picked ? <span className="tag tag-warn">Perlu verifikasi manual</span> : null}
           </div>
           <h2 className="h1">{S.catLabel}</h2>
@@ -49,52 +62,64 @@ export function SortirResult({
         </div>
         <div className="conf">
           <div className="conf-l">
-            <span>Perkiraan Akurasi Prediksi</span>
+            <span>Confidence Visual</span>
             <b>
               {picked
                 ? `Ditetapkan olehmu · ${scoreValue}%`
                 : `${S.confLabel} · ${scoreValue}%`}
             </b>
           </div>
-          <div className="meter" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={scoreValue} aria-label="Tingkat akurasi prediksi">
+          <div className="meter" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={scoreValue} aria-label="Tingkat confidence visual">
             <span className={confidenceClass(scoreValue)} style={{ width: scoreValue + '%' }} />
           </div>
-          <p className="fine">{picked ? 'Kamu menentukan materialnya sendiri, jadi saran di bawah menyesuaikan kategori ini.' : S.confNote}</p>
+          <p className="fine">{picked ? 'Kamu menentukan materialnya sendiri secara manual (100%).' : S.confNote}</p>
         </div>
         <dl className="res-dl">
+          <div><dt>Jenis barang</dt><dd>{S.item}</dd></div>
           <div><dt>Kategori material</dt><dd>{S.cat}</dd></div>
           <div><dt>Perkiraan komposisi</dt><dd>{S.comp} <span className="tag tag-est">Perkiraan</span></dd></div>
-          <div><dt>Kondisi yang terlihat</dt><dd><ul>{S.cond.map((c) => <li key={c}>{c}</li>)}</ul></dd></div>
-          <div><dt>Kategori pemanfaatan</dt><dd>{S.reuse}</dd></div>
-        </dl>
-        {S.ideas.length ? (
-          <div className="conf" aria-label="Ringkasan saran upcycle">
-            <div className="conf-l">
-              <span>Saran Upcycle untuk Barang Ini</span>
-              <b>{S.ideas.length} rekomendasi</b>
+          {detectedObjects.length ? (
+            <div>
+              <dt>Objek teridentifikasi</dt>
+              <dd>
+                <div className="chips" style={{ marginTop: 4 }}>
+                  {detectedObjects.map((obj) => <span key={obj} className="tag tag-est">{obj}</span>)}
+                </div>
+              </dd>
             </div>
-            <ul className="steps" style={{ margin: 0 }}>
-              {S.ideas.slice(0, 3).map((idea, idx) => (
-                <li key={`${idea.name}-${idx}`}>
-                  <b>{idea.name}</b>
-                  {typeof idea.matchScore === 'number' ? ` (Kecocokan ${idea.matchScore}%)` : ''}
-                  {' — '}
-                  {idea.out}
-                </li>
-              ))}
-            </ul>
+          ) : null}
+          <div>
+            <dt>Kondisi yang terlihat</dt>
+            <dd>
+              {S.cond.length === 1 ? (
+                S.cond[0]
+              ) : (
+                <ul style={{ margin: 0, paddingLeft: 18 }}>{S.cond.map((c) => <li key={c}>{c}</li>)}</ul>
+              )}
+            </dd>
           </div>
-        ) : null}
+          {S.visionProvider || S.visionBackbone ? (
+            <div>
+              <dt>Provider &amp; Model</dt>
+              <dd>{[S.visionProvider, S.visionBackbone].filter(Boolean).join(' · ')}</dd>
+            </div>
+          ) : null}
+        </dl>
         {S.warnings.length ? (
           <div className="warn-box" role="note">
             <Icon name="warn" />
-            <div><b>Perhatikan sebelum digunakan</b><ul>{S.warnings.map((w) => <li key={w}>{w}</li>)}</ul></div>
+            <div><b>Safety Gate — Perhatikan sebelum digunakan</b><ul>{S.warnings.map((w) => <li key={w}>{w}</li>)}</ul></div>
           </div>
         ) : null}
         {S.limitations && S.limitations.length ? (
           <div className="notice">
             <Icon name="info" />
-            <div><b>Batasan analisis:</b> {S.limitations.join(' ')}</div>
+            <div>
+              <b>Batasan analisis:</b>
+              <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+                {S.limitations.map((lim) => <li key={lim}>{lim}</li>)}
+              </ul>
+            </div>
           </div>
         ) : (
           <p className="fine">Batasan: analisis dari foto tidak dapat memastikan komposisi kimia, kontaminasi, kekuatan struktur, atau apakah barang diterima fasilitas daur ulang tertentu.</p>
@@ -106,7 +131,7 @@ export function SortirResult({
           </div>
         ) : null}
         <div className="row gap-8 wrapf">
-          <button type="button" className="btn btn-primary btn-lg" onClick={onNext}>Lihat langkah &amp; ide upcycle<Icon name="arrowRight" /></button>
+          <button type="button" className="btn btn-primary btn-lg" onClick={onNext}>Lanjut ke langkah berikutnya<Icon name="arrowRight" /></button>
           <button type="button" className="btn btn-ghost btn-lg" onClick={onToggleCorrect} aria-expanded={correcting}>Bukan ini? Koreksi material</button>
         </div>
       </div>

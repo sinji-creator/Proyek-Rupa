@@ -104,9 +104,11 @@ export function mergeCvRawWithTextAdvice(
     // Kunci kategori material ke hasil Computer Vision (LLM teks tidak boleh mengubah kategori CV).
     material_category: cv.category,
     composition_estimate: d.composition_estimate || baseRaw.composition_estimate,
+    detected_objects: [],
     visible_conditions: mergedConditions.length ? mergedConditions : baseRaw.visible_conditions,
     limitations: mergedLimitations.length ? mergedLimitations : baseRaw.limitations,
     recommended_action: d.recommended_action || baseRaw.recommended_action,
+    warnings: [],
     upcycle_ideas: d.upcycle_ideas && d.upcycle_ideas.length ? d.upcycle_ideas.slice(0, 3) : baseRaw.upcycle_ideas,
     marketplace_search_terms:
       d.marketplace_search_terms && d.marketplace_search_terms.length

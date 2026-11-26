@@ -1,248 +1,772 @@
-"""AI Sortir Barang (CRISP-DM Deployment): Pure Computer Vision (EfficientNetV2 / ConvNeXt / ResNet) + Safety Gate.
-Tidak memakai Vision LLM (Groq/Gemini) untuk klasifikasi gambar.
 """
+AI Sortir Barang RUPA
+Image Classification menggunakan Groq Vision API
+dengan Gemini Vision API sebagai fallback.
+
+Tugas:
+1. Menganalisis gambar barang bekas.
+2. Mengidentifikasi jenis barang.
+3. Memperkirakan material penyusun.
+4. Mengidentifikasi kondisi yang terlihat.
+5. Memberikan confidence score.
+6. Menjalankan Safety Gate.
+7. Meminta verifikasi manual jika confidence < 60%.
+
+Groq menjadi provider utama.
+Gemini menjadi provider cadangan otomatis.
+
+Tidak menggunakan model klasifikasi lokal seperti:
+EfficientNetV2, ConvNeXt, atau ResNet.
+
+Tidak menghasilkan rekomendasi upcycle atau ide DIY.
+"""
+
+import os
+import json
+import base64
+
 from io import BytesIO
-from PIL import Image
-from python_ai.classifier import classify
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+from groq import Groq
+from google import genai
+from google.genai import types
+
+from dotenv import load_dotenv
+
 from python_ai.config import settings
-from python_ai.llm import ask_text, has_text_llm_keys
+from python_ai.llm import _gemini_pool, _groq_pool
 from python_ai.safety import safety_warnings
 
-MATERIAL_TEMPLATES: dict[str, dict] = {
-    "Tekstil": {
-        "item_name": "barang tekstil / kain bekas",
-        "composition": "Serat kain atau denim (perkiraan visual model CNN; pastikan jenis serat lewat label).",
-        "action": "Jika masih kuat dan bersih, jahit ulang menjadi tas/pouch atau tawarkan ke kreator tekstil.",
-        "ideas": [
-            {"title": "Tote bag / pouch kain", "description": "Gunakan panel kain yang masih kuat untuk tas belanja atau tempat alat tulis."},
-            {"title": "Tambalan patchwork", "description": "Potong bagian bersih berukuran seragam untuk melapisi atau menambal produk lain."},
-            {"title": "Lap kerja / pelindung meja", "description": "Jahit rangkap dua untuk alas setrika atau lap kerja."},
-        ],
-        "terms": ["tekstil bekas", "kain upcycle"],
-    },
-    "Plastik": {
-        "item_name": "wadah atau kemasan plastik",
-        "composition": "Polimer plastik (perkiraan visual model CNN; periksa kode segitiga 1–7 di kemasan).",
-        "action": "Lepas label, cuci bersih, pisahkan tutup HDPE, lalu setor ke bank sampah atau kreator plastik cacah.",
-        "ideas": [
-            {"title": "Pot semai tanaman", "description": "Potong bagian bawah wadah, beri lubang drainase, dan haluskan tepinya."},
-            {"title": "Sekat laci atau wadah alat", "description": "Manfaatkan wadah tebal sebagai organizer alat tulis atau baut."},
-            {"title": "Pilah tutup HDPE untuk kreator", "description": "Kumpulkan tutup botol bersih per warna untuk papan plastik daur ulang."},
-        ],
-        "terms": ["plastik", "hdpe"],
-    },
-    "Kertas": {
-        "item_name": "kertas atau kardus bekas",
-        "composition": "Serat selulosa kertas/karton (perkiraan visual model CNN; pastikan bebas minyak dan kelembapan).",
-        "action": "Lipat rata, pastikan kering dan bebas minyak, lalu pakai ulang untuk packing atau setor ke daur ulang kertas.",
-        "ideas": [
-            {"title": "Kotak organizer meja", "description": "Potong kardus kokoh, rekatkan dengan lem kertas, dan rapikan tepinya."},
-            {"title": "Pelindung packing pengiriman", "description": "Gunakan lembaran kardus sebagai penyekat paket barang pecah belah."},
-            {"title": "Bahan bubur kertas kerajinan", "description": "Rendam potongan kertas bersih tanpa lapisan plastik untuk kertas daur ulang."},
-        ],
-        "terms": ["kertas", "kardus bekas"],
-    },
-    "Kaca": {
-        "item_name": "barang atau pecahan kaca",
-        "composition": "Kaca silika bening/berwarna (perkiraan visual model CNN; periksa retakan atau tepi tajam secara langsung).",
-        "action": "Jika retak atau pecah, bungkus rapat dalam kardus berlapis berlabel 'Awas Pecahan Kaca' lalu setor ke bank sampah kaca.",
-        "ideas": [
-            {"title": "Mozaik tatakan / bingkai kaca (khusus pecahan)", "description": "Pakai sarung tangan tebal, kunci kepingan kaca dalam nat semen atau bingkai resin tertutup."},
-            {"title": "Kemas aman pecahan kaca untuk bank sampah cullet", "description": "Bungkus rapat pecahan di kardus tebal berlapis koran dan beri label peringatan tajam."},
-            {"title": "Vas atau lentera kaca (khusus bila masih utuh)", "description": "Cuci bersih kaca yang tidak retak sebagai vas bunga kering atau tempat lilin LED."},
-        ],
-        "terms": ["kaca", "daur ulang kaca"],
-    },
-    "Logam": {
-        "item_name": "wadah atau barang logam",
-        "composition": "Logam kaleng/aluminium/besi (perkiraan visual model CNN; waspadai tepi tajam dan karat).",
-        "action": "Bersihkan, haluskan tepi tajam, lalu salurkan ke kreator pot kaleng atau bank sampah logam.",
-        "ideas": [
-            {"title": "Tempat kuas dan alat tulis", "description": "Haluskan bibir kaleng dan lapisi kain perca atau cat berbahan dasar air."},
-            {"title": "Pot tanaman hias", "description": "Buat lubang drainase di kaleng bersih untuk tanaman hias non-konsumsi."},
-            {"title": "Setor ke bank sampah logam", "description": "Kumpulkan wadah aluminium atau besi agar mudah didaur ulang."},
-        ],
-        "terms": ["logam", "kaleng bekas"],
-    },
-    "Kayu": {
-        "item_name": "barang atau potongan kayu",
-        "composition": "Kayu solid/olahan (perkiraan visual model CNN; kekuatan struktur harus dicek langsung).",
-        "action": "Periksa sambungan, retakan, dan lapuk terlebih dahulu sebelum memperbaiki atau mengambil kayunya.",
-        "ideas": [
-            {"title": "Perkuat sambungan dan cat ulang", "description": "Bersihkan retakan, beri lem kayu, klem semalaman, lalu finishing ulang."},
-            {"title": "Ambalan rak dinding kecil", "description": "Ambil papan kayu yang masih lurus dan kuat untuk rak pajang ringan."},
-            {"title": "Tatakan atau papan dekorasi", "description": "Potong dan ampelas bagian kayu utuh untuk tatakan pot."},
-        ],
-        "terms": ["kayu bekas", "kayu reklamasi"],
-    },
-    "Karet": {
-        "item_name": "bahan karet / ban bekas",
-        "composition": "Karet vulkanisir/elastomer (perkiraan visual model CNN; jangan dibakar).",
-        "action": "Cuci bersih dengan sabun dan keringkan sebelum digunakan ulang atau dikirim ke kreator upcycle karet.",
-        "ideas": [
-            {"title": "Bantalan anti-selip kaki meja", "description": "Potong karet menjadi bantalan kecil di bawah kaki kursi atau meja."},
-            {"title": "Tali pengikat serbaguna", "description": "Iris memanjang bagian karet yang masih elastis untuk tali pengikat."},
-            {"title": "Kirim ke kreator upcycle karet", "description": "Bersihkan ban dalam bekas untuk diolah menjadi dompet atau strap tas."},
-        ],
-        "terms": ["karet", "ban dalam bekas"],
-    },
-    "Lainnya / Campuran": {
-        "item_name": "barang material campuran",
-        "composition": "Material gabungan atau belum pasti dari foto (perkiraan visual model CNN).",
-        "action": "Pisahkan komponen logam, plastik, kain, atau kaca terlebih dahulu sebelum disalurkan.",
-        "ideas": [
-            {"title": "Pisahkan komponen berdasarkan bahan", "description": "Kelompokkan bagian logam, kain, atau plastik yang aman dilepas."},
-            {"title": "Gunakan ulang suku cadang yang masih baik", "description": "Simpan kancing, sekrup, ring, atau strap yang masih kuat."},
-            {"title": "Konsultasikan ke titik pilah terdekat", "description": "Tanyakan ke bank sampah lokal mengenai jalur penerimaan material campuran."},
-        ],
-        "terms": ["material campuran", "perlu pilah"],
-    },
-}
+
+# ============================================================
+# 1. KONFIGURASI
+# ============================================================
+
+load_dotenv()
+
+# Groq - Provider utama
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+
+GROQ_VISION_MODEL = os.getenv(
+    "GROQ_VISION_MODEL",
+    "qwen/qwen3.8-27b"
+)
+
+# Gemini - Provider cadangan
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+
+GEMINI_VISION_MODEL = os.getenv(
+    "GEMINI_VISION_MODEL",
+    "gemini-3.8-flash"
+)
+
+# Confidence threshold
+CONFIDENCE_THRESHOLD = float(
+    os.getenv(
+        "VISION_CONFIDENCE_THRESHOLD",
+        getattr(settings, "confidence_threshold", 60.0)
+    )
+)
+
+MAX_IMAGE_SIZE_MB = 10
 
 
-def _match_category_from_text(text: str) -> str:
-    lower = (text or "").lower()
-    if any(k in lower for k in ["kaca", "beling", "gelas", "cermin", "botol kaca"]):
-        return "Kaca"
-    if any(k in lower for k in ["jeans", "denim", "kain", "katun", "baju", "celana", "tekstil"]):
-        return "Tekstil"
-    if any(k in lower for k in ["plastik", "botol", "galon", "hdpe", "pet", "ember"]):
-        return "Plastik"
-    if any(k in lower for k in ["kertas", "kardus", "karton", "koran", "majalah"]):
-        return "Kertas"
-    if any(k in lower for k in ["kaleng", "logam", "besi", "aluminium", "seng"]):
-        return "Logam"
-    if any(k in lower for k in ["kayu", "kursi", "meja", "lemari", "palet", "bambu"]):
-        return "Kayu"
-    if any(k in lower for k in ["karet", "ban", "selang", "sandal"]):
-        return "Karet"
-    return "unknown"
+def _active_groq_keys() -> list[str]:
+    keys = list(settings.groq_api_keys)
+    if GROQ_API_KEY and GROQ_API_KEY not in keys:
+        keys.insert(0, GROQ_API_KEY)
+    return keys
 
 
-def _generate_advice_text(category: str, detected_hint: str, description: str | None, backbone: str) -> dict:
-    if not has_text_llm_keys():
-        return {}
-    prompt = f"""Anda adalah konsultan pengolahan & upcycle barang bekas RUPA.
-Model Computer Vision ({backbone}) mengidentifikasi foto pengguna sebagai kategori: "{category}".
-Pola visual terdekat: {detected_hint or 'tidak ada'}.
-Catatan pengguna: {(description or '').strip() or 'Tidak ada'}.
+def _active_gemini_keys() -> list[str]:
+    keys = list(settings.gemini_api_keys)
+    if GEMINI_API_KEY and GEMINI_API_KEY not in keys:
+        keys.insert(0, GEMINI_API_KEY)
+    return keys
 
-Buat saran pengolahan yang aman dan realistis dalam Bahasa Indonesia sebagai JSON:
-{{
-  "item_name": "nama barang singkat",
-  "composition_estimate": "perkiraan bahan singkat",
-  "recommended_action": "langkah awal paling aman",
-  "upcycle_ideas": [
-    {{"title": "ide 1", "description": "cara singkat"}},
-    {{"title": "ide 2", "description": "cara singkat"}},
-    {{"title": "ide 3", "description": "cara singkat"}}
-  ],
-  "marketplace_search_terms": ["kata kunci 1", "kata kunci 2"]
-}}
-Jangan ubah kategori material dari "{category}" dan utamakan keselamatan jika ada indikasi benda tajam/pecahan."""
+
+# ============================================================
+# 2. KATEGORI MATERIAL
+# ============================================================
+
+MATERIAL_CATEGORIES = [
+    "Tekstil",
+    "Plastik",
+    "Kertas",
+    "Kaca",
+    "Logam",
+    "Kayu",
+    "Karet",
+    "Lainnya / Campuran"
+]
+
+
+# ============================================================
+# 3. VALIDASI DAN PERSIAPAN GAMBAR
+# ============================================================
+
+def prepare_image(image_bytes: bytes) -> bytes:
+    """
+    Memvalidasi gambar dan mengubahnya menjadi JPEG.
+    Hasil gambar digunakan oleh Groq maupun Gemini.
+    """
+
+    if not image_bytes:
+        raise ValueError("File gambar kosong.")
+
+    image_size_mb = len(image_bytes) / (1024 * 1024)
+
+    if image_size_mb > MAX_IMAGE_SIZE_MB:
+        raise ValueError(
+            f"Ukuran gambar maksimal {MAX_IMAGE_SIZE_MB} MB."
+        )
+
     try:
-        data = ask_text(prompt)
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+        image = Image.open(BytesIO(image_bytes))
+        image.verify()
+
+        image = Image.open(BytesIO(image_bytes))
+        image = ImageOps.exif_transpose(image)
+        image = image.convert("RGB")
+
+    except (UnidentifiedImageError, OSError):
+        raise ValueError(
+            "Format gambar tidak valid atau rusak."
+        )
+
+    # Membatasi dimensi gambar
+    image.thumbnail((1600, 1600))
+
+    # Mengubah gambar menjadi JPEG
+    buffer = BytesIO()
+
+    image.save(
+        buffer,
+        format="JPEG",
+        quality=90,
+        optimize=True
+    )
+
+    return buffer.getvalue()
 
 
-def analyze_item(image_bytes: bytes | None, description: str | None) -> dict:
+# ============================================================
+# 4. PROMPT ANALISIS GAMBAR
+# ============================================================
+
+def build_vision_prompt(
+    description: str | None = None
+) -> str:
+    """
+    Membuat prompt yang digunakan oleh Groq dan Gemini.
+    """
+
+    return f"""
+Anda adalah sistem AI Sortir Barang untuk RUPA,
+platform pemanfaatan dan upcycle barang bekas.
+
+Tugas Anda adalah menganalisis gambar barang yang diberikan.
+
+KATEGORI MATERIAL:
+
+{json.dumps(MATERIAL_CATEGORIES, ensure_ascii=False)}
+
+ANALISIS YANG HARUS DILAKUKAN:
+
+1. Identifikasi nama atau jenis barang.
+2. Identifikasi material utama barang.
+3. Identifikasi material tambahan jika terlihat.
+4. Perkirakan komposisi material berdasarkan ciri visual.
+5. Identifikasi kondisi fisik yang benar-benar terlihat.
+6. Berikan estimasi confidence dari 0 sampai 100.
+
+ATURAN ANALISIS:
+
+- Pilih satu kategori material utama dari daftar.
+- Gunakan "Lainnya / Campuran" jika barang memiliki
+  beberapa material atau material tidak dapat dipastikan.
+- Jangan menganggap jenis barang sama dengan materialnya.
+- Contoh: sepatu dapat terdiri dari tekstil, karet,
+  kulit sintetis, dan logam.
+- Contoh: tas dapat terdiri dari kain, kulit sintetis,
+  plastik, dan logam.
+- Contoh: furnitur dapat terdiri dari kayu, logam,
+  plastik, atau material gabungan.
+- Jangan menyatakan komposisi kimia secara pasti
+  hanya berdasarkan gambar.
+- Jangan mengarang kondisi yang tidak terlihat.
+- Jika gambar bukan barang fisik, set supported menjadi false.
+- Jika gambar buram atau objek tidak jelas,
+  berikan confidence yang rendah.
+- Confidence merupakan estimasi keyakinan visual,
+  bukan probabilitas statistik yang sudah dikalibrasi.
+
+CATATAN PENGGUNA:
+
+{description.strip() if description else "Tidak ada catatan."}
+
+FORMAT OUTPUT:
+
+Kembalikan hanya JSON valid dengan struktur berikut:
+
+{{
+    "supported": true,
+    "item_name": "nama barang",
+    "material_category": "kategori material",
+    "composition_estimate": "perkiraan material",
+    "detected_objects": [
+        "objek yang teridentifikasi"
+    ],
+    "visible_conditions": [
+        "kondisi yang terlihat"
+    ],
+    "confidence": 85,
+    "warnings": []
+}}
+"""
+
+
+# ============================================================
+# 5. KLASIFIKASI MENGGUNAKAN GROQ VISION
+# ============================================================
+
+def classify_image_groq(
+    image_bytes: bytes,
+    prompt: str
+) -> dict:
+    """
+    Menganalisis gambar menggunakan Groq Vision API (dengan rotasi key jika tersedia).
+    """
+
+    keys = _active_groq_keys()
+    if not keys:
+        raise RuntimeError(
+            "GROQ_API_KEY belum ditemukan."
+        )
+
+    image_url = (
+        "data:image/jpeg;base64,"
+        + base64.b64encode(image_bytes).decode("utf-8")
+    )
+
+    last_error: Exception | None = None
+    for api_key in _groq_pool.order_keys(keys):
+        try:
+            client = Groq(api_key=api_key)
+            response = client.chat.completions.create(
+                model=GROQ_VISION_MODEL,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": prompt
+                            },
+                            {
+                                "type": "image_url",
+                                "image_url": {
+                                    "url": image_url
+                                }
+                            }
+                        ]
+                    }
+                ],
+                temperature=0.2,
+                max_completion_tokens=1200,
+                response_format={
+                    "type": "json_object"
+                }
+            )
+            result = response.choices[0].message.content
+            if not result:
+                raise ValueError("Groq Vision tidak menghasilkan respons.")
+            data = json.loads(result)
+            if not isinstance(data, dict):
+                raise ValueError("Struktur respons Groq tidak valid.")
+            _groq_pool.clear(api_key)
+            return data
+        except Exception as exc:
+            _groq_pool.mark_cooldown(api_key, 60.0)
+            last_error = exc
+
+    raise RuntimeError(str(last_error or "Groq Vision gagal."))
+
+
+# ============================================================
+# 6. KLASIFIKASI MENGGUNAKAN GEMINI VISION
+# ============================================================
+
+def classify_image_gemini(
+    image_bytes: bytes,
+    prompt: str
+) -> dict:
+    """
+    Menganalisis gambar menggunakan Gemini Vision API.
+    Digunakan sebagai provider cadangan (dengan rotasi key jika tersedia).
+    """
+
+    keys = _active_gemini_keys()
+    if not keys:
+        raise RuntimeError(
+            "GEMINI_API_KEY belum ditemukan."
+        )
+
+    image_part = types.Part.from_bytes(
+        data=image_bytes,
+        mime_type="image/jpeg"
+    )
+
+    last_error: Exception | None = None
+    for api_key in _gemini_pool.order_keys(keys):
+        try:
+            client = genai.Client(api_key=api_key)
+            response = client.models.generate_content(
+                model=GEMINI_VISION_MODEL,
+                contents=[
+                    prompt,
+                    image_part
+                ],
+                config=types.GenerateContentConfig(
+                    temperature=0.2,
+                    response_mime_type="application/json"
+                )
+            )
+            result = response.text
+            if not result:
+                raise ValueError("Gemini Vision tidak menghasilkan respons.")
+            data = json.loads(result)
+            if not isinstance(data, dict):
+                raise ValueError("Struktur respons Gemini tidak valid.")
+            _gemini_pool.clear(api_key)
+            return data
+        except Exception as exc:
+            _gemini_pool.mark_cooldown(api_key, 60.0)
+            last_error = exc
+
+    raise RuntimeError(str(last_error or "Gemini Vision gagal."))
+
+
+# ============================================================
+# 7. VALIDASI HASIL PREDIKSI
+# ============================================================
+
+def validate_prediction(data: dict) -> dict:
+    """
+    Memastikan hasil klasifikasi sesuai struktur
+    yang dibutuhkan oleh sistem RUPA.
+    """
+
+    supported = data.get("supported")
+
+    if not isinstance(supported, bool):
+        raise ValueError(
+            "Nilai supported tidak valid."
+        )
+
+    if not supported:
+        warnings = data.get("warnings", [])
+
+        if not isinstance(warnings, list):
+            warnings = []
+
+        return {
+            "supported": False,
+            "item_name": "Objek tidak dikenali",
+            "material_category": "unknown",
+            "composition_estimate": (
+                "Gambar tidak menunjukkan barang fisik "
+                "yang dapat dianalisis."
+            ),
+            "detected_objects": [],
+            "visible_conditions": [],
+            "confidence": 0.0,
+            "warnings": warnings
+        }
+
+    # Validasi kategori material
+    category = data.get("material_category")
+
+    if category not in MATERIAL_CATEGORIES:
+        raise ValueError(
+            "Kategori material tidak valid."
+        )
+
+    # Validasi confidence
+    try:
+        confidence = float(
+            data.get("confidence", 0)
+        )
+
+    except (TypeError, ValueError):
+        raise ValueError(
+            "Nilai confidence tidak valid."
+        )
+
+    if not 0 <= confidence <= 100:
+        raise ValueError(
+            "Confidence harus berada pada rentang 0-100."
+        )
+
+    # Validasi nama barang
+    item_name = data.get("item_name")
+
+    if not isinstance(item_name, str) or not item_name.strip():
+        item_name = (
+            "Barang tidak teridentifikasi secara spesifik"
+        )
+
+    # Validasi komposisi material
+    composition = data.get("composition_estimate")
+
+    if not isinstance(composition, str) or not composition.strip():
+        composition = (
+            "Komposisi material belum dapat dipastikan."
+        )
+
+    # Validasi daftar objek
+    detected_objects = data.get("detected_objects")
+
+    if not isinstance(detected_objects, list):
+        detected_objects = []
+
+    detected_objects = [
+        str(item)
+        for item in detected_objects
+        if isinstance(item, str)
+    ]
+
+    # Validasi kondisi visual
+    visible_conditions = data.get("visible_conditions")
+
+    if not isinstance(visible_conditions, list):
+        visible_conditions = []
+
+    visible_conditions = [
+        str(item)
+        for item in visible_conditions
+        if isinstance(item, str)
+    ]
+
+    # Validasi peringatan
+    warnings = data.get("warnings")
+
+    if not isinstance(warnings, list):
+        warnings = []
+
+    warnings = [
+        str(item)
+        for item in warnings
+        if isinstance(item, str)
+    ]
+
+    return {
+        "supported": True,
+        "item_name": item_name.strip(),
+        "material_category": category,
+        "composition_estimate": composition.strip(),
+        "detected_objects": detected_objects,
+        "visible_conditions": visible_conditions,
+        "confidence": confidence,
+        "warnings": warnings
+    }
+
+
+# ============================================================
+# 8. FALLBACK GROQ KE GEMINI
+# ============================================================
+
+def classify_image_with_fallback(
+    image_bytes: bytes,
+    prompt: str
+) -> tuple[dict, str, str]:
+    """
+    Urutan provider:
+
+    1. Mencoba Groq terlebih dahulu.
+    2. Jika Groq gagal, mencoba Gemini.
+    3. Jika keduanya gagal, mengembalikan error.
+
+    Hasil dengan confidence rendah tetap diterima
+    dan diteruskan ke Safety Gate.
+    """
+
+    providers = [
+        {
+            "name": "Groq",
+            "model": GROQ_VISION_MODEL,
+            "has_keys": bool(_active_groq_keys()),
+            "function": classify_image_groq
+        },
+        {
+            "name": "Gemini",
+            "model": GEMINI_VISION_MODEL,
+            "has_keys": bool(_active_gemini_keys()),
+            "function": classify_image_gemini
+        }
+    ]
+
+    errors = []
+
+    for provider in providers:
+
+        if not provider["has_keys"]:
+            errors.append(
+                f'{provider["name"]}: API key belum tersedia.'
+            )
+            continue
+
+        try:
+            raw_result = provider["function"](
+                image_bytes,
+                prompt
+            )
+
+            prediction = validate_prediction(
+                raw_result
+            )
+
+            # Jika respons berhasil, langsung digunakan.
+            # Confidence rendah tidak memicu fallback.
+            return (
+                prediction,
+                provider["name"],
+                provider["model"]
+            )
+
+        except Exception as error:
+
+            errors.append(
+                f'{provider["name"]}: {str(error)}'
+            )
+
+            # Melanjutkan ke provider berikutnya
+            continue
+
+    raise RuntimeError(
+        "Semua Vision API gagal digunakan. "
+        + " | ".join(errors)
+    )
+
+
+# ============================================================
+# 9. SAFETY GATE
+# ============================================================
+
+def apply_safety_gate(
+    prediction: dict,
+    description: str | None = None
+) -> dict:
+    """
+    Memeriksa potensi risiko berdasarkan informasi barang
+    dan menentukan apakah pengguna perlu melakukan
+    verifikasi material secara manual.
+    """
+
+    if not prediction.get("supported"):
+        prediction["needs_manual_review"] = True
+        return prediction
+
+    evidence = " ".join([
+        description or "",
+        prediction.get("item_name", ""),
+        prediction.get("material_category", ""),
+        prediction.get("composition_estimate", ""),
+        " ".join(prediction.get("detected_objects", [])),
+        " ".join(prediction.get("visible_conditions", []))
+    ])
+
+    safety_result = safety_warnings(evidence)
+
+    if not isinstance(safety_result, list):
+        safety_result = []
+
+    warnings = (
+        prediction.get("warnings", [])
+        + safety_result
+    )
+
+    prediction["warnings"] = list(
+        dict.fromkeys(warnings)
+    )
+
+    confidence = prediction["confidence"]
+    category = prediction["material_category"]
+
+    needs_manual_review = (
+        confidence < CONFIDENCE_THRESHOLD
+        or category == "Lainnya / Campuran"
+    )
+
+    prediction["needs_manual_review"] = (
+        needs_manual_review
+    )
+
+    return prediction
+
+
+# ============================================================
+# 10. ANALISIS BARANG
+# ============================================================
+
+def analyze_item(
+    image_bytes: bytes | None,
+    description: str | None
+) -> dict:
+    """
+    Fungsi utama AI Sortir RUPA.
+
+    Jika terdapat gambar:
+        Groq Vision menjadi provider utama.
+        Gemini Vision menjadi provider cadangan.
+
+    Jika hanya terdapat deskripsi:
+        Pengguna diminta memilih kategori material
+        secara manual.
+    """
+
+    # --------------------------------------------------------
+    # A. ANALISIS BERDASARKAN GAMBAR
+    # --------------------------------------------------------
+
     if image_bytes:
-        image = Image.open(BytesIO(image_bytes)).convert("RGB")
-        pred = classify(image)
-        category = pred["label"] if pred["label"] in MATERIAL_TEMPLATES else "Lainnya / Campuran"
-        template = MATERIAL_TEMPLATES.get(category, MATERIAL_TEMPLATES["Lainnya / Campuran"])
-        backbone = pred.get("backbone", settings.vision_backbone)
-        calibrated = bool(pred.get("calibrated"))
-        conf = float(pred["confidence"])
-        detected_hint = ", ".join(pred.get("detected_objects", []))
 
-        advice = _generate_advice_text(category, detected_hint, description, backbone)
-        item_name = str(advice.get("item_name") or template["item_name"]).strip()
-        composition = str(advice.get("composition_estimate") or template["composition"]).strip()
-        action = str(advice.get("recommended_action") or template["action"]).strip()
-        raw_ideas = advice.get("upcycle_ideas")
-        ideas = raw_ideas[:3] if isinstance(raw_ideas, list) and len(raw_ideas) >= 1 else template["ideas"]
-        raw_terms = advice.get("marketplace_search_terms")
-        terms = raw_terms[:5] if isinstance(raw_terms, list) and len(raw_terms) >= 1 else template["terms"]
+        # Validasi dan persiapan gambar
+        prepared_image = prepare_image(
+            image_bytes
+        )
 
-        visible_conditions = [
-            f"Terklasifikasi oleh model Computer Vision ({backbone}) sebagai {category}.",
-        ]
-        if detected_hint:
-            visible_conditions.append(f"Pola visual terdekat yang terdeteksi: {detected_hint}.")
-        if description and description.strip():
-            visible_conditions.append(f"Catatan pengguna: {description.strip()}")
+        # Membuat prompt analisis
+        prompt = build_vision_prompt(
+            description
+        )
+
+        # Klasifikasi dengan fallback otomatis
+        prediction, provider_name, model_name = (
+            classify_image_with_fallback(
+                prepared_image,
+                prompt
+            )
+        )
+
+        # Jika gambar bukan barang fisik
+        if not prediction["supported"]:
+
+            return {
+                "supported": False,
+                "item_name": prediction["item_name"],
+                "material_category": "unknown",
+                "composition_estimate": (
+                    prediction["composition_estimate"]
+                ),
+                "visible_conditions": [],
+                "limitations": [
+                    "AI Sortir hanya dapat menganalisis gambar barang fisik."
+                ],
+                "warnings": prediction["warnings"],
+                "confidence": 0,
+                "needs_manual_review": True,
+                "vision_provider": provider_name,
+                "vision_backbone": model_name,
+                "crisp_dm_version": settings.crisp_dm_version
+            }
+
+        # Menjalankan Safety Gate
+        prediction = apply_safety_gate(
+            prediction,
+            description
+        )
 
         limitations = [
-            f"Klasifikasi gambar dilakukan oleh model Computer Vision ({backbone}); penulisan saran teks memakai Groq/Gemini Teks dengan rotasi key.",
-            "Komposisi kimia, ketebalan, dan kebersihan/keamanan fisik tetap harus diperiksa secara langsung.",
+            (
+                f"Klasifikasi gambar dilakukan menggunakan "
+                f"{provider_name} Vision ({model_name})."
+            ),
+            (
+                "Confidence merupakan estimasi keyakinan model "
+                "dan belum dikalibrasi secara statistik."
+            ),
+            (
+                "Komposisi kimia, ketebalan, kebersihan, "
+                "dan kekuatan struktur barang tidak dapat "
+                "dipastikan hanya melalui foto."
+            )
         ]
-        if not calibrated:
-            limitations.append("Model CV belum di-fine-tune pada dataset lokal (data/materials); jalankan `python -m python_ai.crisp_dm_pipeline` untuk kalibrasi Temperature Scaling penuh.")
 
-        evidence = " ".join([description or "", category, item_name, detected_hint])
-        warnings = safety_warnings(evidence)
-        needs_review = (not calibrated) or (conf < settings.confidence_threshold) or (category == "Lainnya / Campuran")
+        # Menggabungkan kondisi visual dan catatan pengguna
+        visible_conditions = (
+            prediction["visible_conditions"].copy()
+        )
+
+        if description and description.strip():
+            visible_conditions.append(
+                f"Catatan pengguna: {description.strip()}"
+            )
 
         return {
             "supported": True,
-            "item_name": item_name,
-            "material_category": category,
-            "composition_estimate": composition,
+            "item_name": prediction["item_name"],
+            "material_category": prediction["material_category"],
+            "composition_estimate": prediction["composition_estimate"],
             "visible_conditions": visible_conditions,
             "limitations": limitations,
-            "recommended_action": action,
-            "upcycle_ideas": ideas,
-            "marketplace_search_terms": terms,
-            "warnings": warnings,
-            "confidence": conf,
-            "classifier_prediction": pred["label"],
-            "vision_backbone": backbone,
-            "calibrated": calibrated,
+            "warnings": prediction["warnings"],
+            "confidence": prediction["confidence"],
+            "classifier_prediction": prediction["material_category"],
+            "vision_provider": provider_name,
+            "vision_backbone": model_name,
+            "calibrated": False,
             "confidence_note": (
-                f"Skor probabilitas terkalibrasi (Temperature Scaling CRISP-DM) dari {backbone}."
-                if calibrated
-                else f"Estimasi transfer fitur dari {backbone} (belum dikalibrasi pada dataset lokal; wajib verifikasi manual)."
+                "Confidence merupakan estimasi keyakinan visual "
+                "dari Vision API dan bukan probabilitas "
+                "yang telah dikalibrasi secara statistik."
             ),
-            "needs_manual_review": needs_review,
-            "crisp_dm_version": pred.get("crisp_dm_version", settings.crisp_dm_version),
+            "needs_manual_review": prediction["needs_manual_review"],
+            "detected_objects": prediction["detected_objects"],
+            "crisp_dm_version": settings.crisp_dm_version
         }
+
+    # --------------------------------------------------------
+    # B. ANALISIS BERDASARKAN DESKRIPSI TEKS
+    # --------------------------------------------------------
 
     if description and description.strip():
-        category = _match_category_from_text(description)
-        if category == "unknown":
-            return {
-                "supported": True,
-                "item_name": "barang belum dikenal",
-                "material_category": "unknown",
-                "composition_estimate": "Deskripsi belum cukup untuk memastikan material.",
-                "visible_conditions": [description.strip()],
-                "limitations": ["Tidak ada foto yang dianalisis."],
-                "recommended_action": "Pilih kategori material secara manual atau unggah foto barang.",
-                "upcycle_ideas": [],
-                "marketplace_search_terms": [],
-                "warnings": safety_warnings(description),
-                "confidence": None,
-                "needs_manual_review": True,
-                "crisp_dm_version": settings.crisp_dm_version,
-            }
-        template = MATERIAL_TEMPLATES[category]
+
+        safety_result = safety_warnings(
+            description.strip()
+        )
+
+        if not isinstance(safety_result, list):
+            safety_result = []
+
         return {
             "supported": True,
-            "item_name": template["item_name"],
-            "material_category": category,
-            "composition_estimate": template["composition"],
-            "visible_conditions": [description.strip()],
-            "limitations": ["Berdasarkan deskripsi teks pengguna tanpa analisis foto."],
-            "recommended_action": template["action"],
-            "upcycle_ideas": template["ideas"],
-            "marketplace_search_terms": template["terms"],
-            "warnings": safety_warnings(description),
+            "item_name": "Barang berdasarkan deskripsi pengguna",
+            "material_category": "unknown",
+            "composition_estimate": (
+                "Material belum dapat dipastikan "
+                "karena tidak terdapat gambar."
+            ),
+            "visible_conditions": [
+                description.strip()
+            ],
+            "limitations": [
+                "Tidak ada gambar yang dianalisis menggunakan Vision API.",
+                "Identifikasi material perlu dilakukan secara manual."
+            ],
+            "warnings": safety_result,
             "confidence": None,
             "needs_manual_review": True,
-            "crisp_dm_version": settings.crisp_dm_version,
+            "vision_provider": None,
+            "vision_backbone": None,
+            "crisp_dm_version": settings.crisp_dm_version
         }
 
-    raise ValueError("Masukkan gambar atau deskripsi barang.")
+    # --------------------------------------------------------
+    # C. INPUT KOSONG
+    # --------------------------------------------------------
+
+    raise ValueError(
+        "Masukkan gambar atau deskripsi barang."
+    )

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
-from typing import Optional
+from typing import Optional, Union
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -34,6 +34,7 @@ class ListingBody(BaseModel):
     matOrigin: Optional[str] = ""
     cond: Optional[str] = ""
     process: Optional[str] = ""
+    price: Optional[Union[str, int]] = None
 
 
 def _decode_data_url(data_url: str) -> bytes:
@@ -78,6 +79,7 @@ def api_listing_assist(body: ListingBody):
             material=material,
             condition=body.cond or "baru",
             process=body.process or body.draft or "",
+            price=body.price,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc

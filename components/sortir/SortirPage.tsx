@@ -82,13 +82,23 @@ export function SortirPage() {
     resetFlow();
   };
 
-  const toResult = (k: ScenarioKey | null, customScenario: SortirScenario | null, low: boolean) => {
+  const toResult = (
+    k: ScenarioKey | null,
+    customScenario: SortirScenario | null,
+    low: boolean,
+    meta?: { warnings?: string[]; limitations?: string[]; noteText?: string },
+  ) => {
     const target = customScenario || (k ? sortirService.getScenario(k) : null);
     setFlow((f) => ({
       status: 'done',
       scen: k,
       customScenario,
       low,
+      lowWarnings: meta?.warnings || [],
+      lowLimitations: meta?.limitations || [],
+      lowNote: meta?.noteText || '',
+      unsupportedWarnings: [],
+      unsupportedReason: '',
       picked: false,
       errMsg: '',
       step: 2,
@@ -101,13 +111,24 @@ export function SortirPage() {
   };
 
   const pickMaterial = (cat: Exclude<SortirMaterialCategory, 'unknown'>) => {
-    const existing = useSortir.getState().flow.customScenario || S;
+    const st = useSortir.getState().flow;
+    const existing = st.customScenario || S;
     const nextScenario = applyManualMaterialSelection(cat, existing);
+    if (st.lowWarnings.length) {
+      nextScenario.warnings = Array.from(new Set([...st.lowWarnings, ...nextScenario.warnings]));
+    }
+    if (src?.kind === 'manual' && src.text.trim()) {
+      nextScenario.cond = Array.from(new Set([src.text.trim(), ...nextScenario.cond.filter((c) => !c.includes('Kondisi perlu diperiksa'))]));
+      nextScenario.sellDraft = `${nextScenario.item}, perkiraan bahan ${cat}. Kondisi: ${nextScenario.cond.join('; ')}.`;
+    }
     setFlow((f) => ({
       status: 'done',
       scen: null,
       customScenario: nextScenario,
       low: false,
+      lowWarnings: [],
+      lowLimitations: [],
+      lowNote: '',
       picked: true,
       errMsg: '',
       step: 2,
@@ -128,15 +149,44 @@ export function SortirPage() {
     ctrl.current?.abort();
     const ac = new AbortController();
     ctrl.current = ac;
-    setSrc(s, { status: 'loading', loadIdx: 0, errMsg: '', choiceReason: '', canRetry: false, customScenario: null, scen: null });
+    setSrc(s, {
+      status: 'loading',
+      loadIdx: 0,
+      errMsg: '',
+      choiceReason: '',
+      canRetry: false,
+      customScenario: null,
+      scen: null,
+      lowWarnings: [],
+      lowLimitations: [],
+      lowNote: '',
+      unsupportedWarnings: [],
+      unsupportedReason: '',
+    });
     try {
       const out = await sortirService.analyze(s, (i) => { if (!ac.signal.aborted) setFlow({ loadIdx: i }); }, ac.signal);
       if (ac.signal.aborted || useSortir.getState().flow.status !== 'loading') return;
       ctrl.current = null;
-      if (out.status === 'done') toResult(out.scen, out.customScenario || null, out.low);
-      else if (out.status === 'error') setFlow({ status: 'error', errMsg: out.errMsg || '', choiceReason: '', canRetry: false });
-      else if (out.status === 'uploadChoice') setFlow({ status: 'uploadChoice', errMsg: '', choiceReason: out.choiceReason || '', canRetry: Boolean(out.canRetry) });
-      else setFlow({ status: out.status, errMsg: '', choiceReason: '', canRetry: false });
+      if (out.status === 'done') {
+        toResult(out.scen, out.customScenario || null, out.low, {
+          warnings: out.warnings,
+          limitations: out.limitations,
+          noteText: out.noteText,
+        });
+      } else if (out.status === 'error') {
+        setFlow({ status: 'error', errMsg: out.errMsg || '', choiceReason: '', canRetry: false });
+      } else if (out.status === 'uploadChoice') {
+        setFlow({ status: 'uploadChoice', errMsg: '', choiceReason: out.choiceReason || '', canRetry: Boolean(out.canRetry) });
+      } else if (out.status === 'unsupported') {
+        setFlow({
+          status: 'unsupported',
+          errMsg: '',
+          choiceReason: '',
+          canRetry: false,
+          unsupportedWarnings: out.warnings || [],
+          unsupportedReason: out.reason || '',
+        });
+      }
     } catch (e) {
       if (!isAbort(e)) setFlow({ status: 'error', errMsg: '', choiceReason: '', canRetry: false });
     }
@@ -260,7 +310,14 @@ export function SortirPage() {
             />
           ) : null}
           {flow.status === 'loading' ? <SortirLoading vis={vis} loadIdx={flow.loadIdx} onCancel={cancel} /> : null}
-          {flow.status === 'unsupported' ? <SortirUnsupported onRemove={reset} onManual={toManual} /> : null}
+          {flow.status === 'unsupported' ? (
+            <SortirUnsupported
+              warnings={flow.unsupportedWarnings}
+              reason={flow.unsupportedReason}
+              onRemove={reset}
+              onManual={toManual}
+            />
+          ) : null}
           {flow.status === 'error' ? (
             <SortirError
               errMsg={flow.errMsg}
@@ -285,7 +342,16 @@ export function SortirPage() {
       {flow.step === 2 ? (
         <div>
           {flow.status === 'done' && flow.low ? (
-            <LowConfidencePanel vis={vis} manual={src?.kind === 'manual'} onPick={pickMaterial} onRetake={reset} onManual={toManual} />
+            <LowConfidencePanel
+              vis={vis}
+              manual={src?.kind === 'manual'}
+              warnings={flow.lowWarnings}
+              limitations={flow.lowLimitations}
+              noteText={flow.lowNote}
+              onPick={pickMaterial}
+              onRetake={reset}
+              onManual={toManual}
+            />
           ) : null}
           {flow.status === 'done' && S && !flow.low ? (
             <SortirResult

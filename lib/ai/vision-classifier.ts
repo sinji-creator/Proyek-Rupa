@@ -435,9 +435,11 @@ export function buildVisionSortirRaw(decision: VisionEnsembleDecision, descripti
     item_name: decision.itemLabel || `barang ${decision.category.toLowerCase()}`,
     material_category: decision.category,
     composition_estimate: `Perkiraan visual fitur neural network (${decision.category}); komposisi detail tetap perlu diperiksa langsung.`,
+    detected_objects: [],
     visible_conditions: visibleConditions,
     limitations,
     recommended_action: recommendedAction,
+    warnings: [],
     upcycle_ideas: [],
     marketplace_search_terms: isBrokenGlass ? ['kaca', 'cullet', 'daur ulang kaca'] : [],
   };

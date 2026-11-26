@@ -31,9 +31,17 @@ export const SortirLlmRawSchema = z.object({
   item_name: z.string().max(120).optional().default('Barang bekas'),
   material_category: z.string().max(80).optional().default('unknown'),
   composition_estimate: z.string().max(300).optional().default('Belum dapat dipastikan.'),
+  detected_objects: z.array(z.string().max(120)).max(8).optional().default([]),
   visible_conditions: z.array(z.string().max(220)).max(6).optional().default([]),
   limitations: z.array(z.string().max(260)).max(6).optional().default([]),
   recommended_action: z.string().max(320).optional().default('Periksa barang secara langsung sebelum digunakan.'),
+  confidence: z.number().min(0).max(100).nullable().optional(),
+  confidence_note: z.string().max(300).optional(),
+  warnings: z.array(z.string().max(260)).max(8).optional().default([]),
+  vision_provider: z.string().max(60).nullable().optional(),
+  vision_backbone: z.string().max(120).nullable().optional(),
+  needs_manual_review: z.boolean().optional(),
+  crisp_dm_version: z.string().max(40).optional(),
   upcycle_ideas: z
     .array(
       z.object({
@@ -48,6 +56,7 @@ export const SortirLlmRawSchema = z.object({
 });
 
 export type SortirLlmRaw = z.infer<typeof SortirLlmRawSchema>;
+export type SortirLlmRawInput = z.input<typeof SortirLlmRawSchema>;
 
 export function extractJsonObject(rawText: string): unknown {
   const cleaned = rawText.trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
@@ -353,7 +362,7 @@ function mapIdeas(
 }
 
 export function buildScenarioFromLlm(
-  raw: SortirLlmRaw,
+  raw: SortirLlmRawInput,
   evidenceText: string,
   sourcePath: 'llm' | 'fallback',
 ): { category: SortirMaterialCategory; scenario: SortirScenario | null; low: boolean } {
@@ -362,7 +371,7 @@ export function buildScenarioFromLlm(
     return { category: 'unknown', scenario: null, low: true };
   }
   const meta = MATERIAL_META[category];
-  const rec = inferActionKey(raw.recommended_action, meta.rec);
+  const rec = inferActionKey(raw.recommended_action || '', meta.rec);
   const actions: Record<ActionKey, [string, string]> = {
     diy: [rec === 'diy' ? 'rec' : meta.actions.diy[0] === 'caution' ? 'caution' : '', meta.actions.diy[1]],
     repair: [rec === 'repair' ? 'rec' : '', meta.actions.repair[1]],
@@ -378,11 +387,12 @@ export function buildScenarioFromLlm(
     evidenceText,
     raw.item_name,
     raw.composition_estimate,
+    ...(raw.detected_objects || []),
     ...(raw.visible_conditions || []),
     raw.recommended_action,
   ].join(' ');
   const ruleWarnings = safetyWarnings(combinedEvidence);
-  const warnings = Array.from(new Set([...meta.defaultWarnings, ...ruleWarnings]));
+  const warnings = Array.from(new Set([...meta.defaultWarnings, ...ruleWarnings, ...(raw.warnings || [])]));
 
   const limitations =
     raw.limitations && raw.limitations.length > 0
@@ -401,8 +411,33 @@ export function buildScenarioFromLlm(
       ? raw.marketplace_search_terms
       : meta.tags;
 
-  const textConf = computeTextPredictionConfidence(combinedEvidence, category);
-  const needsManualReview = textConf < 60 || category === 'Lainnya / Campuran';
+  const hasVisionConfidence = typeof raw.confidence === 'number' && Number.isFinite(raw.confidence);
+  const computedConf = hasVisionConfidence
+    ? Math.max(0, Math.min(100, Math.round(raw.confidence!)))
+    : computeTextPredictionConfidence(combinedEvidence, category);
+  const needsManualReview =
+    typeof raw.needs_manual_review === 'boolean'
+      ? raw.needs_manual_review
+      : computedConf < 60 || category === 'Lainnya / Campuran';
+
+  const confLabel =
+    computedConf >= 80
+      ? hasVisionConfidence
+        ? 'Tinggi (estimasi visual)'
+        : 'Akurasi tinggi (kecocokan teks)'
+      : computedConf >= 60
+        ? hasVisionConfidence
+          ? 'Sedang (estimasi visual)'
+          : 'Akurasi sedang (kecocokan teks)'
+        : 'Rendah — perlu verifikasi manual';
+
+  const confNote = raw.confidence_note
+    ? raw.confidence_note
+    : hasVisionConfidence
+      ? 'Confidence merupakan estimasi keyakinan visual dari Vision API dan bukan probabilitas yang telah dikalibrasi secara statistik.'
+      : sourcePath === 'llm'
+        ? `Skor kecocokan dihitung dari bukti kata kunci & konteks deskripsi (${computedConf}%). Tetap periksa kondisi fisik barang secara langsung.`
+        : `Skor kecocokan aturan deskripsi (${computedConf}%). Tetap periksa kondisi fisik barang secara langsung.`;
 
   const scenario: SortirScenario = {
     item: raw.item_name || 'barang ini',
@@ -412,26 +447,31 @@ export function buildScenarioFromLlm(
     comp: raw.composition_estimate || 'Perkiraan visual; tidak dapat memastikan komposisi kimia tanpa pengujian.',
     cond: conditions,
     reuse: meta.reuse,
-    conf: textConf,
-    confLabel:
-      textConf >= 80
-        ? 'Akurasi tinggi (kecocokan teks)'
-        : textConf >= 60
-          ? 'Akurasi sedang (kecocokan teks)'
-          : 'Akurasi rendah — periksa manual',
-    confNote:
-      sourcePath === 'llm'
-        ? `Skor kecocokan dihitung dari bukti kata kunci & konteks deskripsi (${textConf}%). Tetap periksa kondisi fisik barang secara langsung.`
-        : `Skor kecocokan aturan deskripsi (${textConf}%). Tetap periksa kondisi fisik barang secara langsung.`,
+    conf: computedConf,
+    confLabel,
+    confNote,
     warnings,
     limitations,
+    detectedObjects: raw.detected_objects || [],
+    visionProvider: raw.vision_provider ?? null,
+    visionBackbone: raw.vision_backbone ?? null,
+    crispDmVersion: raw.crisp_dm_version || '1.0-crispdm',
     needsManualReview,
     sourcePath,
     marketplaceSearchTerms: searchTerms,
     mat: meta.mat,
     rec,
     actions,
-    ideas: mapIdeas(raw.upcycle_ideas || [], meta.mat, searchTerms, meta.defaultIdeas, textConf),
+    ideas: mapIdeas(
+      (raw.upcycle_ideas || []).map((i) => ({
+        title: i.title || 'Ide pemanfaatan',
+        description: i.description || '',
+      })),
+      meta.mat,
+      searchTerms,
+      meta.defaultIdeas,
+      computedConf,
+    ),
     similar: findMatchingProducts(meta.mat),
     creators: meta.creators,
     sellMat: `${raw.item_name || category} (${category})`,

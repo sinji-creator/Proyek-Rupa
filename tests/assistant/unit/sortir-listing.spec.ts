@@ -1,7 +1,12 @@
 import { expect, test } from '@playwright/test';
 import { safetyWarnings } from '@/lib/ai/safety';
 import { validateFile } from '@/lib/ai/sortir-engine';
-import { analyzeSortirWithLlm, fallbackSortirAnalysis } from '@/lib/ai/sortir-llm';
+import {
+  analyzeSortirVision,
+  analyzeSortirWithLlm,
+  analyzeTextOnlySortir,
+  fallbackSortirAnalysis,
+} from '@/lib/ai/sortir-llm';
 import { applyManualMaterialSelection, normalizeMaterialCategory } from '@/lib/ai/sortir-schema';
 import { runListingAssistWithLlm } from '@/lib/ai/listing-llm';
 
@@ -24,6 +29,87 @@ test('fallbackSortirAnalysis mengenali Kaca sebelum Plastik dan menandai risiko'
     expect(glass.low).toBe(false);
     expect(glass.customScenario?.cat).toBe('Kaca');
     expect(glass.customScenario?.warnings.some((w) => w.includes('Benda tajam'))).toBe(true);
+  }
+});
+
+test('analyzeSortirVision: mengikuti struktur sortir.py terbaru (Groq/Gemini Vision, detected_objects, Safety Gate, threshold 60)', async () => {
+  const res = await analyzeSortirVision(
+    { imageDataUrl: 'data:image/jpeg;base64,/9j/4AAQ', description: 'pecah di tepi bawah' },
+    async () => ({
+      provider: 'Groq',
+      model: 'qwen/qwen3.8-27b',
+      text: JSON.stringify({
+        supported: true,
+        item_name: 'Gelas kaca bening',
+        material_category: 'Kaca',
+        composition_estimate: 'Kaca bening (perkiraan visual)',
+        detected_objects: ['gelas kaca', 'pecahan kaca'],
+        visible_conditions: ['Retak memanjang di bagian tepi'],
+        confidence: 86,
+        warnings: [],
+      }),
+    }),
+  );
+
+  expect(res.path).toBe('llm');
+  expect(res.outcome.status).toBe('done');
+  if (res.outcome.status === 'done') {
+    expect(res.outcome.low).toBe(false);
+    expect(res.outcome.customScenario?.cat).toBe('Kaca');
+    expect(res.outcome.customScenario?.conf).toBe(86);
+    expect(res.outcome.customScenario?.visionProvider).toBe('Groq');
+    expect(res.outcome.customScenario?.visionBackbone).toBe('qwen/qwen3.8-27b');
+    expect(res.outcome.customScenario?.detectedObjects).toEqual(['gelas kaca', 'pecahan kaca']);
+    expect(res.outcome.customScenario?.needsManualReview).toBe(false);
+    expect(res.outcome.customScenario?.warnings.some((w) => w.includes('Benda tajam'))).toBe(true);
+    expect(res.outcome.customScenario?.cond.some((c) => c.includes('Catatan pengguna: pecah di tepi bawah'))).toBe(true);
+  }
+});
+
+test('analyzeSortirVision: confidence < 60 atau Lainnya / Campuran memicu needsManualReview=true, supported=false -> unsupported', async () => {
+  const lowConf = await analyzeSortirVision(
+    { imageDataUrl: 'data:image/jpeg;base64,/9j/4AAQ' },
+    async () => ({
+      provider: 'Gemini',
+      model: 'gemini-3.8-flash',
+      text: JSON.stringify({
+        supported: true,
+        item_name: 'Tas campuran',
+        material_category: 'Plastik',
+        composition_estimate: 'Plastik belum jelas',
+        detected_objects: ['tas'],
+        visible_conditions: ['Foto agak buram'],
+        confidence: 48,
+        warnings: [],
+      }),
+    }),
+  );
+  expect(lowConf.outcome.status).toBe('done');
+  if (lowConf.outcome.status === 'done') {
+    expect(lowConf.outcome.customScenario?.conf).toBe(48);
+    expect(lowConf.outcome.customScenario?.visionProvider).toBe('Gemini');
+    expect(lowConf.outcome.customScenario?.needsManualReview).toBe(true);
+  }
+
+  const unsup = await analyzeSortirVision(
+    { imageDataUrl: 'data:image/jpeg;base64,/9j/4AAQ' },
+    async () => ({
+      provider: 'Groq',
+      model: 'qwen/qwen3.8-27b',
+      text: JSON.stringify({ supported: false, warnings: ['Bukan barang fisik'] }),
+    }),
+  );
+  expect(unsup.outcome.status).toBe('unsupported');
+});
+
+test('analyzeTextOnlySortir: menjalankan Safety Gate lalu meminta pilih material manual', () => {
+  const res = analyzeTextOnlySortir('gelas kaca pecah tajam');
+  expect(res.status).toBe('done');
+  if (res.status === 'done') {
+    expect(res.low).toBe(true);
+    expect(res.customScenario).toBeNull();
+    expect(res.warnings?.some((w) => w.includes('Benda tajam'))).toBe(true);
+    expect(res.limitations?.length).toBeGreaterThanOrEqual(2);
   }
 });
 
@@ -120,21 +206,31 @@ test('validateFile menerima gambar unduhan web (AVIF, JFIF, WebP) dan menolak no
   expect(validateFile({ type: 'application/pdf', size: 1024, name: 'doc.pdf' })).not.toBe('');
 });
 
-test('runListingAssistWithLlm membersihkan klaim absolut dan memetakan kategori', async () => {
+test('runListingAssistWithLlm membersihkan klaim absolut, memetakan kategori, serta mengisi Gate & metadata provider', async () => {
   const out = await runListingAssistWithLlm(
-    { task: 'titles', draft: 'tote bag dari jeans bekas sangat kuat', matOrigin: 'jeans bekas', tags: [] },
+    { task: 'titles', draft: 'tote bag dari jeans bekas sangat kuat', matOrigin: 'jeans bekas', tags: [], price: '85000' },
     {
-      chat: async () =>
-        JSON.stringify({
-          titles: ['Tote Bag Denim 100% Ramah Lingkungan'],
+      chat: async () => '',
+      chatWithMeta: async () => ({
+        provider: 'Groq',
+        model: 'qwen/qwen3.8-27b',
+        text: JSON.stringify({
+          title: 'Tote Bag Denim Bekas 100% Ramah Lingkungan',
+          titles: ['Tote Bag Denim Bekas 100% Ramah Lingkungan', 'Tas Tote Saku Jeans Upcycle', 'Tote Kanvas & Denim Daur Ulang'],
           category: 'Tas dan Dompet',
           material_tags: ['denim bekas', 'katun'],
         }),
+      }),
     },
   );
   expect(out.path).toBe('llm');
   if (out.task === 'titles') {
+    expect(out.data.title).toBeDefined();
     expect(out.data.recCat).toBe('Tas dan Dompet');
     expect(out.data.titles[0]).not.toMatch(/100\s*%\s*ramah lingkungan/i);
+    expect(out.data.text_provider).toBe('Groq');
+    expect(out.data.text_model).toBe('qwen/qwen3.8-27b');
+    expect(out.data.price_comparisons).toEqual([]);
+    expect(out.data.price_reference_status).toContain('minimal 3');
   }
 });

@@ -16,6 +16,11 @@ export interface SortirFlow {
   scen: ScenarioKey | null;
   customScenario: SortirScenario | null;
   low: boolean;
+  lowWarnings: string[];
+  lowLimitations: string[];
+  lowNote: string;
+  unsupportedWarnings: string[];
+  unsupportedReason: string;
   /** Material dipilih manual oleh pengguna (bukan hasil analisis). */
   picked: boolean;
   fileErr: string;
@@ -31,8 +36,10 @@ export interface SortirFlow {
 }
 
 export const sortirInit = (): SortirFlow => ({
-  step: 1, maxStep: 1, status: 'idle', src: null, scen: null, customScenario: null, low: false, picked: false,
-  fileErr: '', errMsg: '', choiceReason: '', canRetry: false, manual: '', manualErr: '', loadIdx: 0, action: null, openIdea: 0, correcting: false,
+  step: 1, maxStep: 1, status: 'idle', src: null, scen: null, customScenario: null, low: false,
+  lowWarnings: [], lowLimitations: [], lowNote: '', unsupportedWarnings: [], unsupportedReason: '',
+  picked: false, fileErr: '', errMsg: '', choiceReason: '', canRetry: false, manual: '', manualErr: '',
+  loadIdx: 0, action: null, openIdea: 0, correcting: false,
 });
 
 interface SortirState {

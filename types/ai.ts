@@ -95,12 +95,16 @@ export interface SortirScenario {
   comp: string;
   cond: string[];
   reuse: string;
-  /** null ketika hasil berasal dari LLM tanpa classifier terlatih (sesuai sortir.py). */
+  /** null ketika hasil berasal dari deskripsi teks tanpa analisis gambar (sesuai sortir.py). */
   conf: number | null;
   confLabel: string;
   confNote: string;
   warnings: string[];
   limitations?: string[];
+  detectedObjects?: string[];
+  visionProvider?: string | null;
+  visionBackbone?: string | null;
+  crispDmVersion?: string;
   needsManualReview?: boolean;
   sourcePath?: 'llm' | 'fallback' | 'sample' | 'manual';
   marketplaceSearchTerms?: string[];
@@ -122,8 +126,16 @@ export type SortirSource =
   | { kind: 'manual'; text: string };
 
 export type SortirOutcome =
-  | { status: 'done'; scen: ScenarioKey | null; customScenario?: SortirScenario | null; low: boolean }
-  | { status: 'unsupported' }
+  | {
+      status: 'done';
+      scen: ScenarioKey | null;
+      customScenario?: SortirScenario | null;
+      low: boolean;
+      warnings?: string[];
+      limitations?: string[];
+      noteText?: string;
+    }
+  | { status: 'unsupported'; warnings?: string[]; reason?: string }
   | { status: 'error'; errMsg?: string }
   | { status: 'uploadChoice'; choiceReason?: string; canRetry?: boolean };
 
@@ -133,7 +145,19 @@ export interface ClaimFlag {
   why: string;
 }
 
-export interface TitleSuggestion {
+export interface ListingAiMeta {
+  safety_warnings?: string[];
+  claim_warnings?: ClaimFlag[];
+  needs_claim_review?: boolean;
+  price_comparisons?: unknown[];
+  price_reference_status?: string;
+  text_provider?: string;
+  text_model?: string;
+  crisp_dm_version?: string;
+}
+
+export interface TitleSuggestion extends ListingAiMeta {
+  title?: string;
   titles: string[];
   recCat: string;
   tags: string[];

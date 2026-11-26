@@ -1,7 +1,11 @@
 import type { ChatOptions, GroqMessage } from '@/lib/clients/groq';
+import { CRISP_DM_SPEC } from './crisp-dm';
+import { safetyWarnings } from './safety';
 import {
   buildScenarioFromLlm,
   extractJsonObject,
+  normalizeMaterialCategory,
+  SORTIR_MATERIAL_CATEGORIES,
   SortirLlmRawSchema,
   type SortirLlmRaw,
   type SortirRequest,
@@ -21,7 +25,73 @@ export interface SortirDeps {
   chat: (messages: GroqMessage[], opts?: ChatOptions) => Promise<string>;
 }
 
-/** Prompt AI Sortir Barang — diadaptasi langsung dari `sortir.py` dan `ai_features.py`. */
+export type SortirVisionProviderFn = (
+  imageDataUrl: string,
+  prompt: string,
+  opts?: ChatOptions,
+) => Promise<{ text: string; provider: 'Groq' | 'Gemini'; model: string }>;
+
+/** Prompt AI Sortir Vision — diselaraskan dengan `build_vision_prompt` di `sortir.py` terbaru (tanpa rekomendasi DIY/upcycle). */
+export function buildSortirVisionPrompt(description?: string | null): string {
+  const note = description && description.trim() ? description.trim() : 'Tidak ada catatan.';
+  return `Anda adalah sistem AI Sortir Barang untuk RUPA,
+platform pemanfaatan dan upcycle barang bekas.
+
+Tugas Anda adalah menganalisis gambar barang yang diberikan.
+
+KATEGORI MATERIAL:
+
+${JSON.stringify(SORTIR_MATERIAL_CATEGORIES)}
+
+ANALISIS YANG HARUS DILAKUKAN:
+
+1. Identifikasi nama atau jenis barang.
+2. Identifikasi material utama barang.
+3. Identifikasi material tambahan jika terlihat.
+4. Perkirakan komposisi material berdasarkan ciri visual.
+5. Identifikasi kondisi fisik yang benar-benar terlihat.
+6. Berikan estimasi confidence dari 0 sampai 100.
+
+ATURAN ANALISIS:
+
+- Pilih satu kategori material utama dari daftar.
+- Gunakan "Lainnya / Campuran" jika barang memiliki beberapa material atau material tidak dapat dipastikan.
+- Jangan menganggap jenis barang sama dengan materialnya.
+- Contoh: sepatu dapat terdiri dari tekstil, karet, kulit sintetis, dan logam.
+- Contoh: tas dapat terdiri dari kain, kulit sintetis, plastik, dan logam.
+- Contoh: furnitur dapat terdiri dari kayu, logam, plastik, atau material gabungan.
+- Jangan menyatakan komposisi kimia secara pasti hanya berdasarkan gambar.
+- Jangan mengarang kondisi yang tidak terlihat.
+- Jika gambar bukan barang fisik, set supported menjadi false.
+- Jika gambar buram atau objek tidak jelas, berikan confidence yang rendah.
+- Confidence merupakan estimasi keyakinan visual, bukan probabilitas statistik yang sudah dikalibrasi.
+- Jangan menghasilkan rekomendasi upcycle atau ide DIY.
+
+CATATAN PENGGUNA:
+
+${note}
+
+FORMAT OUTPUT:
+
+Kembalikan hanya JSON valid dengan struktur berikut:
+
+{
+  "supported": true,
+  "item_name": "nama barang",
+  "material_category": "kategori material",
+  "composition_estimate": "perkiraan material",
+  "detected_objects": [
+    "objek yang teridentifikasi"
+  ],
+  "visible_conditions": [
+    "kondisi yang terlihat"
+  ],
+  "confidence": 85,
+  "warnings": []
+}`;
+}
+
+/** Prompt AI Sortir Barang lama (tetap dipertahankan untuk kompatibilitas modul/unit test). */
 export const SORTIR_PROMPT = `Anda adalah AI Sortir Barang untuk RUPA.
 Periksa foto dengan teliti: amati kilau permukaan, ketebalan dinding, garis patahan/retakan (misalnya pecahan kaca bening vs plastik tipis/akrilik), tekstur serat kain, serat kayu, karat/pantulan logam, dan kondisi keausan.
 Perkirakan material hanya dari bukti yang terlihat pada foto atau deskripsi pengguna.
@@ -101,6 +171,158 @@ const FALLBACK_RULES: { re: RegExp; material: string; label: string; action: str
   },
 ];
 
+/**
+ * Sesuai Section B `sortir.py` terbaru:
+ * Jika hanya terdapat deskripsi teks tanpa gambar, jalankan Safety Gate lalu minta pengguna memilih material manual.
+ */
+export function analyzeTextOnlySortir(description: string): SortirOutcome {
+  const trimmed = (description || '').trim();
+  const warnings = safetyWarnings(trimmed);
+  return {
+    status: 'done',
+    scen: null,
+    customScenario: null,
+    low: true,
+    warnings,
+    limitations: [
+      'Tidak ada gambar yang dianalisis menggunakan Vision API.',
+      'Identifikasi material perlu dilakukan secara manual.',
+    ],
+    noteText: 'Material belum dapat dipastikan karena tidak terdapat gambar.',
+  };
+}
+
+/**
+ * Sesuai Section A `sortir.py` terbaru:
+ * Groq Vision API utama -> Gemini Vision API fallback, dengan Safety Gate & confidence threshold 60%.
+ * Tidak menghasilkan rekomendasi DIY/upcycle pada tahap sortir gambar.
+ */
+export async function analyzeSortirVision(
+  req: { imageDataUrl: string; description?: string },
+  visionFn: SortirVisionProviderFn,
+): Promise<SortirAnalyzeResult> {
+  const note = (req.description || '').trim();
+  const prompt = buildSortirVisionPrompt(note);
+  const res = await visionFn(req.imageDataUrl, prompt, { json: true, temperature: 0.2, maxTokens: 1200 });
+
+  const json = extractJsonObject(res.text);
+  if (json === undefined || typeof json !== 'object' || json === null) {
+    throw new Error(`Respons ${res.provider} bukan JSON yang valid.`);
+  }
+
+  const parsed = SortirLlmRawSchema.safeParse(json);
+  if (!parsed.success) {
+    throw new Error(`Struktur respons ${res.provider} tidak valid.`);
+  }
+
+  const d = parsed.data;
+  if (d.supported === false) {
+    return {
+      outcome: {
+        status: 'unsupported',
+        warnings: d.warnings || [],
+        reason: d.composition_estimate || 'Gambar tidak menunjukkan barang fisik yang dapat dianalisis.',
+      },
+      path: 'llm',
+    };
+  }
+
+  const normalizedCat = normalizeMaterialCategory(d.material_category);
+  const rawConf = typeof d.confidence === 'number' && Number.isFinite(d.confidence) ? d.confidence : null;
+  if (rawConf === null || rawConf < 0 || rawConf > 100) {
+    throw new Error(`Nilai confidence dari ${res.provider} tidak valid.`);
+  }
+
+  const detectedObjects = (d.detected_objects || []).map((x) => x.trim()).filter(Boolean);
+  const visibleConditions = (d.visible_conditions || []).map((x) => x.trim()).filter(Boolean);
+  if (note) {
+    visibleConditions.push(`Catatan pengguna: ${note}`);
+  }
+
+  const evidence = [
+    note,
+    d.item_name || '',
+    normalizedCat,
+    d.composition_estimate || '',
+    ...detectedObjects,
+    ...visibleConditions,
+  ].join(' ');
+  const gateWarnings = safetyWarnings(evidence);
+  const warnings = Array.from(new Set([...(d.warnings || []), ...gateWarnings]));
+
+  if (normalizedCat === 'unknown') {
+    return {
+      outcome: {
+        status: 'done',
+        scen: null,
+        customScenario: null,
+        low: true,
+        warnings,
+        limitations: [
+          `Klasifikasi gambar dilakukan menggunakan ${res.provider} Vision (${res.model}).`,
+          'Material belum dapat dipastikan dari gambar; silakan pilih kategori material secara manual.',
+        ],
+        noteText: d.composition_estimate || 'Kategori material belum dapat dipastikan dari foto.',
+      },
+      path: 'llm',
+    };
+  }
+
+  const roundedConf = Math.max(0, Math.min(100, Math.round(rawConf)));
+  const needsManualReview =
+    roundedConf < CRISP_DM_SPEC.confidenceThreshold || normalizedCat === 'Lainnya / Campuran';
+
+  const limitations = [
+    `Klasifikasi gambar dilakukan menggunakan ${res.provider} Vision (${res.model}).`,
+    'Confidence merupakan estimasi keyakinan model dan belum dikalibrasi secara statistik.',
+    'Komposisi kimia, ketebalan, kebersihan, dan kekuatan struktur barang tidak dapat dipastikan hanya melalui foto.',
+  ];
+  const confNote =
+    'Confidence merupakan estimasi keyakinan visual dari Vision API dan bukan probabilitas yang telah dikalibrasi secara statistik.';
+
+  const rawForBuilder: SortirLlmRaw = {
+    supported: true,
+    item_name: (d.item_name || '').trim() || 'Barang tidak teridentifikasi secara spesifik',
+    material_category: normalizedCat,
+    composition_estimate: (d.composition_estimate || '').trim() || 'Komposisi material belum dapat dipastikan.',
+    detected_objects: detectedObjects,
+    visible_conditions: visibleConditions.length ? visibleConditions : ['Perlu pemeriksaan kondisi fisik secara langsung'],
+    limitations,
+    recommended_action: needsManualReview
+      ? 'Confidence berada di bawah ambang atau material campuran — lakukan verifikasi material secara manual sebelum dipilah atau dijual.'
+      : 'Periksa kondisi fisik dan potensi risiko keamanan secara langsung sebelum dipilah atau disalurkan.',
+    confidence: roundedConf,
+    confidence_note: confNote,
+    warnings,
+    vision_provider: res.provider,
+    vision_backbone: res.model,
+    needs_manual_review: needsManualReview,
+    crisp_dm_version: CRISP_DM_SPEC.version,
+    upcycle_ideas: [],
+    marketplace_search_terms: [],
+  };
+
+  const built = buildScenarioFromLlm(rawForBuilder, note, 'llm');
+  if (built.low || !built.scenario) {
+    return {
+      outcome: {
+        status: 'done',
+        scen: null,
+        customScenario: null,
+        low: true,
+        warnings,
+        limitations,
+      },
+      path: 'llm',
+    };
+  }
+
+  return {
+    outcome: { status: 'done', scen: null, customScenario: built.scenario, low: false },
+    path: 'llm',
+  };
+}
+
 export function fallbackSortirAnalysis(description: string): SortirOutcome {
   const trimmed = (description || '').trim();
   const matched = FALLBACK_RULES.find((r) => r.re.test(trimmed));
@@ -112,9 +334,11 @@ export function fallbackSortirAnalysis(description: string): SortirOutcome {
     item_name: matched.label,
     material_category: matched.material,
     composition_estimate: `Perkiraan berdasarkan deskripsi pengguna (${matched.material}); komposisi pasti perlu dicek langsung.`,
+    detected_objects: [],
     visible_conditions: [trimmed.slice(0, 140)],
     limitations: ['Analisis hanya didasarkan pada deskripsi teks singkat (model AI server belum aktif).'],
     recommended_action: matched.action,
+    warnings: [],
     upcycle_ideas: [],
     marketplace_search_terms: [matched.material.toLowerCase(), 'upcycle'],
   };
