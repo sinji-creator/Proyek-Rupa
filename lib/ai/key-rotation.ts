@@ -104,6 +104,15 @@ export class RotatingKeyPool {
     return true;
   }
 
+  hasHealthyKey(keys: readonly string[], now = Date.now()): boolean {
+    return keys.some((k) => !this.isCoolingDown(k, now));
+  }
+
+  getCooldownInfo(key: string, now = Date.now()): KeyCooldownEntry | null {
+    if (!this.isCoolingDown(key, now)) return null;
+    return this.cooldowns.get(key) ?? null;
+  }
+
   activeCooldownCount(keys: readonly string[], now = Date.now()): number {
     return keys.filter((k) => this.isCoolingDown(k, now)).length;
   }
@@ -120,14 +129,68 @@ export interface KeyErrorClassification {
   reason: string;
 }
 
-export function classifyHttpStatusForRotation(status?: number, retryAfterMs?: number): KeyErrorClassification {
-  if (status === 401 || status === 403) {
+const TOKEN_QUOTA_REGEX =
+  /\b(429|402|413|tpd|tpm|rpd|rpm)\b|rate[_ -]?limit|insufficient[_ -]?quota|quota|resource[_ -]?exhausted|tokens?\s+per\s+(day|minute|hour)|too\s+many\s+requests|limit\s+reached|credit\s+balance|exceeded/i;
+
+const DAILY_QUOTA_REGEX =
+  /tokens?\s+per\s+day|requests?\s+per\s+day|\btpd\b|\brpd\b|daily\s+limit|insufficient[_ -]?quota|credit\s+balance/i;
+
+export function isTokenOrQuotaMessage(message?: string): boolean {
+  return Boolean(message && TOKEN_QUOTA_REGEX.test(message));
+}
+
+export function isDailyQuotaMessage(message?: string): boolean {
+  return Boolean(message && DAILY_QUOTA_REGEX.test(message));
+}
+
+/**
+ * Ekstrak estimasi tunggu (ms) dari teks error seperti:
+ * "Please try again in 42.5s", "try again in 2m10s", atau "retryDelay: 30s".
+ */
+export function parseRetryAfterFromText(message?: string): number | undefined {
+  if (!message) return undefined;
+  const minSec = /(?:try again in|retry(?: after| in|Delay)?[:\s"]*)\s*(\d+)\s*m(?:in(?:utes?)?)?\s*(\d+(?:\.\d+)?)?\s*s/i.exec(
+    message,
+  );
+  if (minSec) {
+    const mins = Number(minSec[1] || 0);
+    const secs = Number(minSec[2] || 0);
+    const total = (mins * 60 + secs) * 1_000;
+    if (Number.isFinite(total) && total > 0) return Math.round(total);
+  }
+  const secOnly = /(?:try again in|retry(?: after| in|Delay)?[:\s"]*)\s*(\d+(?:\.\d+)?)\s*(ms|s|sec|seconds?)\b/i.exec(
+    message,
+  );
+  if (secOnly) {
+    const val = Number(secOnly[1]);
+    if (!Number.isFinite(val) || val <= 0) return undefined;
+    return secOnly[2].toLowerCase() === 'ms' ? Math.round(val) : Math.round(val * 1_000);
+  }
+  return undefined;
+}
+
+export function classifyHttpStatusForRotation(
+  status?: number,
+  retryAfterMs?: number,
+  errorMessage?: string,
+): KeyErrorClassification {
+  const quotaHit =
+    status === 402 || status === 429 || status === 413 || isTokenOrQuotaMessage(errorMessage);
+
+  if ((status === 401 || status === 403) && !quotaHit) {
     return { rotate: true, cooldownMs: 300_000, reason: `auth_${status}` };
   }
-  if (status === 402 || status === 429) {
-    const wait = retryAfterMs && retryAfterMs > 0 ? Math.min(180_000, Math.max(15_000, retryAfterMs)) : 60_000;
-    return { rotate: true, cooldownMs: wait, reason: `quota_${status}` };
+
+  if (quotaHit) {
+    const parsedWait = retryAfterMs ?? parseRetryAfterFromText(errorMessage);
+    const defaultWait = isDailyQuotaMessage(errorMessage) ? 300_000 : 60_000;
+    const wait =
+      parsedWait && parsedWait > 0
+        ? Math.min(600_000, Math.max(15_000, parsedWait))
+        : defaultWait;
+    return { rotate: true, cooldownMs: wait, reason: `quota_${status ?? 'limit'}` };
   }
+
   if (status && status >= 500) {
     return { rotate: true, cooldownMs: 15_000, reason: `server_${status}` };
   }

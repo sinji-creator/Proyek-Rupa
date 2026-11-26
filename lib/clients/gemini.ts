@@ -4,6 +4,8 @@ import {
   classifyHttpStatusForRotation,
   collectKeysFromEnv,
   executeWithKeyRotation,
+  isTokenOrQuotaMessage,
+  parseRetryAfterFromText,
   RotatingKeyPool,
 } from '@/lib/ai/key-rotation';
 import type { ChatOptions, GroqMessage } from './groq';
@@ -19,6 +21,8 @@ export class GeminiClientError extends Error {
   constructor(
     public readonly kind: 'config' | 'http' | 'format',
     public readonly status?: number,
+    public readonly retryAfterMs?: number,
+    public readonly detail?: string,
   ) {
     super('gemini_' + kind + (status ? '_' + status : ''));
     this.name = 'GeminiClientError';
@@ -39,17 +43,52 @@ function createClient(apiKey: string): GoogleGenAI {
   });
 }
 
-function extractStatus(err: unknown): number | undefined {
-  if (err && typeof err === 'object') {
-    const e = err as { status?: unknown; code?: unknown; message?: unknown };
-    if (typeof e.status === 'number') return e.status;
-    if (typeof e.code === 'number') return e.code;
-    const msg = typeof e.message === 'string' ? e.message : '';
-    if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) return 429;
-    if (/403|PERMISSION_DENIED/i.test(msg)) return 403;
-    if (/401|UNAUTHENTICATED|API_KEY_INVALID/i.test(msg)) return 401;
+function extractErrorInfo(err: unknown): { status?: number; retryAfterMs?: number; detail?: string } {
+  const seen = new Set<unknown>();
+  const messages: string[] = [];
+  let status: number | undefined;
+
+  const visit = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || seen.has(node) || depth > 4) return;
+    seen.add(node);
+    const e = node as { status?: unknown; code?: unknown; message?: unknown; cause?: unknown; error?: unknown };
+    if (status === undefined) {
+      if (typeof e.status === 'number') status = e.status;
+      else if (typeof e.code === 'number') status = e.code;
+    }
+    if (typeof e.status === 'string') messages.push(e.status);
+    if (typeof e.message === 'string') messages.push(e.message);
+    if (e.error) visit(e.error, depth + 1);
+    if (e.cause) visit(e.cause, depth + 1);
+  };
+
+  visit(err, 0);
+  if (typeof err === 'string') messages.push(err);
+
+  const combined = messages
+    .join(' | ')
+    .replace(/\b(gsk_|AIza)[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
+    .slice(0, 300)
+    .trim();
+
+  if (status === undefined) {
+    if (isTokenOrQuotaMessage(combined)) status = 429;
+    else if (/403|PERMISSION_DENIED/i.test(combined)) status = 403;
+    else if (/401|UNAUTHENTICATED|API_KEY_INVALID/i.test(combined)) status = 401;
   }
-  return undefined;
+
+  return {
+    status,
+    retryAfterMs: parseRetryAfterFromText(combined),
+    detail: combined || undefined,
+  };
+}
+
+function classifyGeminiError(err: unknown) {
+  if (err instanceof GeminiClientError && err.kind === 'http') {
+    return classifyHttpStatusForRotation(err.status, err.retryAfterMs, err.detail);
+  }
+  return { rotate: true, cooldownMs: 15_000, reason: 'transient' };
 }
 
 export function getGeminiKeys(): string[] {
@@ -65,6 +104,11 @@ function parseImageDataUrl(dataUrl: string): { mimeType: string; data: string } 
 export const gemini = {
   hasKeys(): boolean {
     return getGeminiKeys().length > 0;
+  },
+
+  hasHealthyKey(): boolean {
+    const keys = getGeminiKeys();
+    return keys.length > 0 && geminiPool.hasHealthyKey(keys);
   },
 
   async chatWithMeta(messages: GroqMessage[], opts: ChatOptions = {}): Promise<{ text: string; provider: 'Gemini'; model: string }> {
@@ -97,15 +141,11 @@ export const gemini = {
           return out;
         } catch (err) {
           if (err instanceof GeminiClientError) throw err;
-          throw new GeminiClientError('http', extractStatus(err));
+          const info = extractErrorInfo(err);
+          throw new GeminiClientError('http', info.status, info.retryAfterMs, info.detail);
         }
       },
-      (err) => {
-        if (err instanceof GeminiClientError && err.kind === 'http') {
-          return classifyHttpStatusForRotation(err.status);
-        }
-        return { rotate: true, cooldownMs: 15_000, reason: 'transient' };
-      },
+      classifyGeminiError,
     );
     return { text, provider: 'Gemini', model };
   },
@@ -150,15 +190,11 @@ export const gemini = {
           return out;
         } catch (err) {
           if (err instanceof GeminiClientError) throw err;
-          throw new GeminiClientError('http', extractStatus(err));
+          const info = extractErrorInfo(err);
+          throw new GeminiClientError('http', info.status, info.retryAfterMs, info.detail);
         }
       },
-      (err) => {
-        if (err instanceof GeminiClientError && err.kind === 'http') {
-          return classifyHttpStatusForRotation(err.status);
-        }
-        return { rotate: true, cooldownMs: 15_000, reason: 'transient' };
-      },
+      classifyGeminiError,
     );
     return { text, provider: 'Gemini', model };
   },

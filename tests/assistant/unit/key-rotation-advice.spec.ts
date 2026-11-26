@@ -3,6 +3,7 @@ import {
   classifyHttpStatusForRotation,
   collectKeysFromEnv,
   executeWithKeyRotation,
+  parseRetryAfterFromText,
   RotatingKeyPool,
 } from '@/lib/ai/key-rotation';
 import { generateSortirOutcomeWithAdvice } from '@/lib/ai/sortir-advice';
@@ -21,7 +22,7 @@ test('collectKeysFromEnv menggabungkan key pool, key tunggal, dan key bernomor t
   expect(keys).toEqual(['k1', 'k2', 'k3', 'k4', 'k5']);
 });
 
-test('RotatingKeyPool & executeWithKeyRotation memutar round-robin dan melewati key yang terkena 429', async () => {
+test('RotatingKeyPool & executeWithKeyRotation memutar round-robin dan melewati key yang terkena 429/402/413', async () => {
   const pool = new RotatingKeyPool(60_000);
   let now = 1_000_000;
   const keys = ['keyA', 'keyB', 'keyC'];
@@ -29,6 +30,7 @@ test('RotatingKeyPool & executeWithKeyRotation memutar round-robin dan melewati 
   expect(pool.orderKeys(keys, now)[0]).toBe('keyA');
   expect(pool.orderKeys(keys, now)[0]).toBe('keyB');
   expect(pool.orderKeys(keys, now)[0]).toBe('keyC');
+  expect(pool.hasHealthyKey(keys, now)).toBe(true);
 
   const tried: string[] = [];
   const res = await executeWithKeyRotation(
@@ -36,12 +38,18 @@ test('RotatingKeyPool & executeWithKeyRotation memutar round-robin dan melewati 
     pool,
     async (k) => {
       tried.push(k);
-      if (k === 'keyA' || k === 'keyB') {
-        throw { status: 429 };
+      if (k === 'keyA') {
+        throw { status: 429, detail: 'Rate limit reached: tokens per day (TPD)' };
+      }
+      if (k === 'keyB') {
+        throw { status: 413, detail: 'tokens per minute limit exceeded' };
       }
       return `ok-${k}`;
     },
-    (err) => classifyHttpStatusForRotation((err as { status?: number }).status),
+    (err) => {
+      const e = err as { status?: number; detail?: string };
+      return classifyHttpStatusForRotation(e.status, undefined, e.detail);
+    },
     () => now,
   );
 
@@ -50,13 +58,34 @@ test('RotatingKeyPool & executeWithKeyRotation memutar round-robin dan melewati 
   expect(pool.isCoolingDown('keyA', now)).toBe(true);
   expect(pool.isCoolingDown('keyB', now)).toBe(true);
   expect(pool.isCoolingDown('keyC', now)).toBe(false);
+  expect(pool.hasHealthyKey(keys, now)).toBe(true);
 
   // Panggilan berikutnya memprioritaskan key sehat ('keyC') lebih dulu selama cooldown belum habis
   expect(pool.orderKeys(keys, now + 5_000)[0]).toBe('keyC');
 
-  // Setelah cooldown 60 detik berlalu, semua key sehat kembali
-  now += 65_000;
+  // keyA kena TPD (300s), sedangkan keyB kena TPM (60s)
+  expect(pool.isCoolingDown('keyA', now + 120_000)).toBe(true);
+  expect(pool.isCoolingDown('keyB', now + 120_000)).toBe(false);
+
+  // Setelah cooldown 305 detik berlalu, semua key sehat kembali
+  now += 305_000;
   expect(pool.isCoolingDown('keyA', now)).toBe(false);
+});
+
+test('parseRetryAfterFromText & classifyHttpStatusForRotation mengenali batas token, quota, dan waktu tunggu', () => {
+  expect(parseRetryAfterFromText('Please try again in 1m15s.')).toBe(75_000);
+  expect(parseRetryAfterFromText('retryDelay: 25.5s')).toBe(25_500);
+
+  const tpm = classifyHttpStatusForRotation(429, undefined, 'Please try again in 45s');
+  expect(tpm.rotate).toBe(true);
+  expect(tpm.cooldownMs).toBe(45_000);
+
+  const geminiQuota = classifyHttpStatusForRotation(undefined, undefined, 'RESOURCE_EXHAUSTED: insufficient_quota');
+  expect(geminiQuota.rotate).toBe(true);
+  expect(geminiQuota.cooldownMs).toBe(300_000);
+
+  const badReq = classifyHttpStatusForRotation(400, undefined, 'invalid parameter');
+  expect(badReq.rotate).toBe(false);
 });
 
 test('generateSortirOutcomeWithAdvice mengunci kategori CV dan memakai saran teks LLM serta fallback aman', async () => {

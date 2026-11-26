@@ -18,6 +18,14 @@ export function hasAnyTextLlmKey(): boolean {
   return getGroqKeys().length > 0 || getGeminiKeys().length > 0;
 }
 
+function prioritizeHealthyProviders(order: ProviderName[]): ProviderName[] {
+  if (order.length <= 1) return order;
+  const isHealthy = (p: ProviderName) => (p === 'groq' ? groq.hasHealthyKey() : gemini.hasHealthyKey());
+  const healthy = order.filter(isHealthy);
+  const cooling = order.filter((p) => !isHealthy(p));
+  return [...healthy, ...cooling];
+}
+
 function resolveProviderOrder(): ProviderName[] {
   const groqCount = getGroqKeys().length;
   const geminiCount = getGeminiKeys().length;
@@ -27,13 +35,20 @@ function resolveProviderOrder(): ProviderName[] {
   if (available.length <= 1) return available;
 
   const explicit = (process.env.TEXT_PROVIDER_ORDER || '').trim().toLowerCase();
-  if (explicit.startsWith('gemini')) return ['gemini', 'groq'];
-  if (explicit.startsWith('groq')) return ['groq', 'gemini'];
+  if (explicit.startsWith('gemini')) return prioritizeHealthyProviders(['gemini', 'groq']);
+  if (explicit.startsWith('groq')) return prioritizeHealthyProviders(['groq', 'gemini']);
 
   // Mode default: rotasi bergantian (round-robin) antara Groq dan Gemini agar pemakaian token seimbang.
   const idx = (globalForProviderCursor.__rupaProviderCursor ?? 0) % 2;
   globalForProviderCursor.__rupaProviderCursor = idx + 1;
-  return idx === 0 ? ['groq', 'gemini'] : ['gemini', 'groq'];
+  return prioritizeHealthyProviders(idx === 0 ? ['groq', 'gemini'] : ['gemini', 'groq']);
+}
+
+function resolveGroqFirstOrder(): ProviderName[] {
+  const base: ProviderName[] = [];
+  if (getGroqKeys().length > 0) base.push('groq');
+  if (getGeminiKeys().length > 0) base.push('gemini');
+  return prioritizeHealthyProviders(base);
 }
 
 export function isRotatedAuthError(err: unknown): boolean {
@@ -62,16 +77,14 @@ export async function rotatedTextChat(messages: GroqMessage[], opts: ChatOptions
 }
 
 /**
- * Sesuai listing.py terbaru: Groq menjadi provider utama dan Gemini cadangan otomatis,
- * mengembalikan nama provider & model untuk ditampilkan di output.
+ * Sesuai listing.py terbaru: Groq menjadi provider utama dan Gemini cadangan otomatis
+ * (otomatis mendahulukan Gemini sementara jika seluruh key Groq sedang cooldown karena token habis).
  */
 export async function groqFirstTextChatWithMeta(
   messages: GroqMessage[],
   opts: ChatOptions = {},
 ): Promise<{ text: string; provider: 'Groq' | 'Gemini'; model: string }> {
-  const providers: ProviderName[] = [];
-  if (getGroqKeys().length > 0) providers.push('groq');
-  if (getGeminiKeys().length > 0) providers.push('gemini');
+  const providers = resolveGroqFirstOrder();
   if (!providers.length) throw new GroqError('config');
 
   let lastError: unknown;
@@ -87,16 +100,15 @@ export async function groqFirstTextChatWithMeta(
 }
 
 /**
- * Sesuai sortir.py terbaru: Groq Vision menjadi provider utama dan Gemini Vision cadangan otomatis.
+ * Sesuai sortir.py terbaru: Groq Vision menjadi provider utama dan Gemini Vision cadangan otomatis
+ * (otomatis mendahulukan Gemini sementara jika seluruh key Groq sedang cooldown karena token habis).
  */
 export async function rotatedVision(
   imageDataUrl: string,
   prompt: string,
   opts: ChatOptions = {},
 ): Promise<{ text: string; provider: 'Groq' | 'Gemini'; model: string }> {
-  const providers: ProviderName[] = [];
-  if (getGroqKeys().length > 0) providers.push('groq');
-  if (getGeminiKeys().length > 0) providers.push('gemini');
+  const providers = resolveGroqFirstOrder();
   if (!providers.length) throw new GroqError('config');
 
   let lastError: unknown;

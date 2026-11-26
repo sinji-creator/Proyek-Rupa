@@ -29,7 +29,7 @@ from google import genai
 from google.genai import types
 
 from python_ai.config import settings
-from python_ai.llm import _gemini_pool, _groq_pool
+from python_ai.llm import _gemini_pool, _groq_pool, classify_exception_cooldown
 from python_ai.safety import (
     safety_warnings,
     check_listing_claims
@@ -58,17 +58,25 @@ GEMINI_TEXT_MODEL = os.getenv(
 )
 
 
+def _split_raw_keys(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    return [p.strip() for p in raw.replace(",", " ").replace(";", " ").split() if p.strip()]
+
+
 def _active_groq_keys() -> list[str]:
     keys = list(settings.groq_api_keys)
-    if GROQ_API_KEY and GROQ_API_KEY not in keys:
-        keys.insert(0, GROQ_API_KEY)
+    for k in reversed(_split_raw_keys(GROQ_API_KEY)):
+        if k not in keys:
+            keys.insert(0, k)
     return keys
 
 
 def _active_gemini_keys() -> list[str]:
     keys = list(settings.gemini_api_keys)
-    if GEMINI_API_KEY and GEMINI_API_KEY not in keys:
-        keys.insert(0, GEMINI_API_KEY)
+    for k in reversed(_split_raw_keys(GEMINI_API_KEY)):
+        if k not in keys:
+            keys.insert(0, k)
     return keys
 
 
@@ -217,7 +225,9 @@ def generate_with_groq(prompt: str) -> dict:
             _groq_pool.clear(api_key)
             return parsed
         except Exception as exc:
-            _groq_pool.mark_cooldown(api_key, 60.0)
+            cd = classify_exception_cooldown(exc)
+            if cd > 0:
+                _groq_pool.mark_cooldown(api_key, cd)
             last_error = exc
 
     raise RuntimeError(str(last_error or "Groq Text gagal."))
@@ -255,7 +265,9 @@ def generate_with_gemini(prompt: str) -> dict:
             _gemini_pool.clear(api_key)
             return parsed
         except Exception as exc:
-            _gemini_pool.mark_cooldown(api_key, 60.0)
+            cd = classify_exception_cooldown(exc)
+            if cd > 0:
+                _gemini_pool.mark_cooldown(api_key, cd)
             last_error = exc
 
     raise RuntimeError(str(last_error or "Gemini Text gagal."))
@@ -276,20 +288,26 @@ def generate_listing_with_fallback(
     3. Jika keduanya gagal, mengembalikan error.
     """
 
+    groq_keys = _active_groq_keys()
+    gemini_keys = _active_gemini_keys()
     providers = [
         {
             "name": "Groq",
             "model": GROQ_TEXT_MODEL,
-            "has_keys": bool(_active_groq_keys()),
+            "has_keys": bool(groq_keys),
+            "healthy": _groq_pool.has_healthy_key(groq_keys),
             "function": generate_with_groq
         },
         {
             "name": "Gemini",
             "model": GEMINI_TEXT_MODEL,
-            "has_keys": bool(_active_gemini_keys()),
+            "has_keys": bool(gemini_keys),
+            "healthy": _gemini_pool.has_healthy_key(gemini_keys),
             "function": generate_with_gemini
         }
     ]
+    if not providers[0]["healthy"] and providers[1]["healthy"]:
+        providers = [providers[1], providers[0]]
 
     errors = []
 
