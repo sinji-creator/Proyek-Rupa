@@ -148,3 +148,89 @@ test('groq.chat switches on 403 and redacts leaked secret keys from GroqError de
     restore();
   }
 });
+
+test('groqFirstTextChatWithMeta & rotatedTextChat failover from Groq keys to Gemini keys on 429/auth errors', async () => {
+  const { groq } = await import('./groq');
+  const { gemini } = await import('./gemini');
+  const { groqFirstTextChatWithMeta, rotatedTextChat } = await import('./text-router');
+  const restore = saveEnv([
+    'GROQ_API_KEY',
+    'GROQ_API_KEYS',
+    'GROQ_API_KEY_1',
+    'GROQ_API_KEY_2',
+    'GEMINI_API_KEY',
+    'GEMINI_API_KEYS',
+    'GEMINI_API_KEY_1',
+    'GEMINI_API_KEY_2',
+  ]);
+  const origFetch = globalThis.fetch;
+
+  try {
+    delete process.env.GROQ_API_KEY;
+    delete process.env.GROQ_API_KEYS;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEYS;
+    process.env.GROQ_API_KEY_1 = 'gsk_exhausted_11111111';
+    process.env.GROQ_API_KEY_2 = 'gsk_invalid_2222222222';
+    process.env.GEMINI_API_KEY_1 = 'AIzaTestKeyOne11111111';
+    process.env.GEMINI_API_KEY_2 = 'AIzaTestKeyTwo22222222';
+    groq.resetPool();
+    gemini.resetPool();
+
+    const calls: string[] = [];
+    globalThis.fetch = (async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+      if (url.includes('api.groq.com')) {
+        const auth = headers.get('Authorization') || '';
+        calls.push(`groq:${auth.replace('Bearer ', '')}`);
+        if (auth.includes('gsk_exhausted')) {
+          return new Response(JSON.stringify({ error: { message: 'Rate limit exceeded' } }), {
+            status: 429,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ error: { message: 'Invalid API Key' } }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+
+      const geminiKey = headers.get('x-goog-api-key') || new URL(url).searchParams.get('key') || '';
+      calls.push(`gemini:${geminiKey}`);
+      if (geminiKey === 'AIzaTestKeyOne11111111') {
+        return new Response(
+          JSON.stringify({ error: { code: 429, message: 'RESOURCE_EXHAUSTED', status: 'RESOURCE_EXHAUSTED' } }),
+          { status: 429, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { role: 'model', parts: [{ text: 'jawaban dari gemini key 2' }] } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const first = await groqFirstTextChatWithMeta([{ role: 'user', content: 'halo' }]);
+    assert.equal(first.provider, 'Gemini');
+    assert.equal(first.text, 'jawaban dari gemini key 2');
+    assert.deepEqual(calls, [
+      'groq:gsk_exhausted_11111111',
+      'groq:gsk_invalid_2222222222',
+      'gemini:AIzaTestKeyOne11111111',
+      'gemini:AIzaTestKeyTwo22222222',
+    ]);
+
+    // While Groq and Gemini key 1 are cooling down, subsequent call goes straight to healthy Gemini key 2.
+    calls.length = 0;
+    const second = await rotatedTextChat([{ role: 'user', content: 'tes kedua' }]);
+    assert.equal(second, 'jawaban dari gemini key 2');
+    assert.deepEqual(calls, ['gemini:AIzaTestKeyTwo22222222']);
+  } finally {
+    globalThis.fetch = origFetch;
+    groq.resetPool();
+    gemini.resetPool();
+    restore();
+  }
+});
