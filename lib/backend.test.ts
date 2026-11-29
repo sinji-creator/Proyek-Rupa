@@ -1,0 +1,219 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  mapAccount,
+  mapBuyerProfile,
+  mapListing,
+  mapOrder,
+  mapPayment,
+  mapProduct,
+  mapSeller,
+  mapSellerOrder,
+  safeJsonParse,
+} from './backend-mappers';
+import { signSession, verifySessionSignature } from './server-auth';
+
+test('safeJsonParse returns parsed value or fallback on invalid JSON', () => {
+  assert.deepEqual(safeJsonParse<string[]>('["denim","kain"]', []), ['denim', 'kain']);
+  assert.deepEqual(safeJsonParse<string[]>('not-json', ['fallback']), ['fallback']);
+  assert.deepEqual(safeJsonParse<string[]>(null, ['empty']), ['empty']);
+});
+
+test('mapSeller computes two-letter initials from shop name', () => {
+  const twoWords = mapSeller('u1', {
+    name: 'Jahit Ulang',
+    city: 'Bandung',
+    rating: 4.9,
+    nrev: 12,
+    resp: '± 1 jam',
+    accepts: 'denim',
+  });
+  assert.equal(twoWords.initials, 'JU');
+  assert.equal(twoWords.id, 'u1');
+
+  const oneWord = mapSeller('u2', {
+    name: 'Rupa',
+    city: 'Solo',
+    rating: 4.7,
+    nrev: 3,
+    resp: '',
+    accepts: '',
+  });
+  assert.equal(oneWord.initials, 'RU');
+  assert.equal(oneWord.resp, '± 1 jam');
+});
+
+test('mapProduct parses JSON array columns and defaults safely', () => {
+  const p = mapProduct({
+    id: 'p-1',
+    title: 'Tas Denim Patchwork',
+    price: 125000,
+    sellerId: 'dinda',
+    cat: 'tekstil',
+    type: 'Tas',
+    mats: '["denim","kain"]',
+    matShort: 'Denim bekas',
+    cond: 'baru',
+    origin: 'Limbah konveksi',
+    originShort: 'Bandung',
+    made: 'Jahit ulang',
+    finished: '2026',
+    comp: '100% katun denim',
+    dims: '30x40 cm',
+    care: 'Cuci tangan',
+    note: 'Rapi',
+    stock: 2,
+    sold: 5,
+    rating: 4.9,
+    nrev: 4,
+    date: 1700000000,
+    img: '/assets/tas.jpg',
+    gallery: '["/assets/tas.jpg"]',
+    ph: 'textile',
+    uses: '["kerja","kuliah"]',
+    kw: 'tas denim',
+  });
+
+  assert.deepEqual(p.mats, ['denim', 'kain']);
+  assert.deepEqual(p.gallery, ['/assets/tas.jpg']);
+  assert.deepEqual(p.uses, ['kerja', 'kuliah']);
+  assert.equal(p.seller, 'dinda');
+});
+
+test('mapBuyerProfile maps preferences, addresses, and customScenario JSON', () => {
+  const custom = {
+    item: 'Kotak Plastik',
+    cat: 'Plastik',
+    catLabel: 'Plastik',
+    sub: 'Wadah HDPE',
+    comp: 'HDPE',
+    cond: ['bersih'],
+    reuse: 'Tinggi',
+    conf: 88,
+    confLabel: 'Tinggi',
+    confNote: 'Jelas',
+    warnings: [],
+    mat: 'plastik',
+    rec: 'diy',
+    actions: {
+      diy: ['rec', 'Cocok untuk DIY'],
+      repair: ['', ''],
+      sell: ['', ''],
+      creator: ['', ''],
+      recycle: ['', ''],
+    },
+    ideas: [],
+    similar: [],
+    creators: [],
+    sellMat: 'Plastik HDPE',
+    sellDraft: 'Pot tanaman HDPE',
+    tags: ['plastik'],
+  };
+  const profile = mapBuyerProfile(
+    { name: 'Raka', email: 'raka@contoh.id', phone: '08123' },
+    {
+      city: 'Jakarta',
+      bio: 'Kolektor upcycle',
+      notifOrder: true,
+      notifChat: false,
+      notifSortir: true,
+      notifPromo: false,
+      delPhoto: true,
+      personal: true,
+      addresses: [{ id: 'a1', label: 'Rumah', text: 'Jl. Melati 1', main: true }],
+      savedAnalyses: [
+        {
+          id: 'sa1',
+          title: 'Botol HDPE',
+          date: '2026-11-28',
+          scen: 'bottle',
+          customScenario: JSON.stringify(custom),
+        },
+      ],
+    },
+  );
+
+  assert.equal(profile.city, 'Jakarta');
+  assert.equal(profile.notif.chat, false);
+  assert.equal(profile.privacy.delPhoto, true);
+  assert.equal(profile.addresses.length, 1);
+  assert.equal(profile.saved[0].customScenario?.item, 'Kotak Plastik');
+});
+
+test('mapAccount, mapOrder, mapPayment, mapListing, mapSellerOrder preserve statuses', () => {
+  const acc = mapAccount({
+    id: 'u1',
+    name: 'Dinda',
+    email: 'dinda@contoh.id',
+    phone: '0812',
+    role: 'user',
+    status: 'aktif',
+    joined: '2025-01-01',
+    shop: null,
+  });
+  assert.equal(acc.role, 'user');
+  assert.equal(acc.shop, null);
+
+  const ord = mapOrder({
+    id: 'ORD-1',
+    date: '2026-11-28',
+    sellerId: 'dinda',
+    buyerId: 'raka',
+    ship: 15000,
+    status: 'dikemas',
+    note: null,
+    resi: null,
+    reviewed: false,
+    items: [{ productId: 'p1', qty: 2 }],
+  });
+  assert.deepEqual(ord.items, [{ id: 'p1', qty: 2 }]);
+  assert.equal(ord.status, 'dikemas');
+
+  const pay = mapPayment({
+    id: 'PAY-1',
+    amount: 140000,
+    method: 'va',
+    bank: 'BCA',
+    wallet: '',
+    va: '880123456',
+    createdAt: '1700000000000',
+    deadline: '1700086400000',
+    status: 'menunggu',
+    orders: [{ id: 'ORD-1' }],
+  });
+  assert.deepEqual(pay.orderIds, ['ORD-1']);
+  assert.equal(pay.createdAt, 1700000000000);
+
+  const listing = mapListing({
+    id: 'L1',
+    ownerId: 'dinda',
+    title: 'Dompet Banner',
+    price: 50000,
+    stock: 3,
+    status: 'aktif',
+    views: 10,
+    img: null,
+    ph: 'plastic',
+  });
+  assert.equal(listing.owner, 'dinda');
+
+  const sellerOrder = mapSellerOrder({
+    id: 'ORD-1',
+    ownerId: 'dinda',
+    buyer: 'Raka',
+    items: 'Tas Denim ×1',
+    total: 140000,
+    status: 'perlu',
+    date: '2026-11-28',
+    resi: null,
+  });
+  assert.equal(sellerOrder.owner, 'dinda');
+});
+
+test('signSession and verifySessionSignature reject tampered userId, role, or signature', () => {
+  const sig = signSession('dinda', 'user');
+  assert.equal(verifySessionSignature('dinda', 'user', sig), true);
+  assert.equal(verifySessionSignature('dinda', 'admin', sig), false);
+  assert.equal(verifySessionSignature('raka', 'user', sig), false);
+  assert.equal(verifySessionSignature('dinda', 'user', 'deadbeef'), false);
+});

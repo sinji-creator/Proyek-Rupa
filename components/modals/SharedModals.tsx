@@ -29,6 +29,7 @@ function ChatBody({ threadKey }: { threadKey: string }) {
   const thread = useThread(threadKey);
   const [text, setText] = useState('');
   const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => { void messageService.load(threadKey); }, [threadKey]);
   useEffect(() => { if (ref.current) ref.current.scrollTop = ref.current.scrollHeight; }, [thread]);
   const submit = (e: FormEvent) => {
     e.preventDefault();

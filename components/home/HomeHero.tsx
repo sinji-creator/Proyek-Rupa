@@ -28,7 +28,7 @@ export function HomeHero() {
       <div className="hero-art">
         {hero.map((h, i) => (
           <figure key={h.id} className={h.cls}>
-            <Link href={productHref(h.id)} aria-label={h.label} style={{ display: 'block', width: '100%', height: '100%' }}>
+            <Link href={productHref(h.id)} aria-label={h.label} style={{ display: 'block', width: '100%', height: '100%', position: 'relative' }}>
               <Image src={h.img} alt={h.alt} fill priority sizes={i === 0 ? '(max-width: 760px) 55vw, 30vw' : '(max-width: 760px) 45vw, 25vw'} />
             </Link>
             <figcaption><span className="mono">{h.no}</span><span>{h.caption}</span></figcaption>

@@ -1,7 +1,6 @@
 'use client';
 /**
- * ListingAssistService — asisten listing di halaman Jual Produk + penerbitan listing.
- * Memanggil POST /api/listing-assist (Groq chat) dengan fallback ke aturan lokal.
+ * ListingAssistService — asisten listing di halaman Jual Produk + penerbitan/draf listing ke SQLite.
  */
 import { PROC_TIMES, SELL_CATEGORIES, SELL_CONDS, SELL_SHIPS, SELL_STEPS, CITIES } from '@/lib/data';
 import { calcPrice, claimsFlags, generateDescription, generateKeywords, priceReference, stepErrors, suggestTitles, AI_TIPS } from '@/lib/ai/listing-assist';
@@ -13,10 +12,7 @@ import type { ListingAiMeta, TitleSuggestion } from '@/types/ai';
 import type { Listing, ListingDraft } from '@/types/product';
 
 export { SELL_CATEGORIES, SELL_CONDS, SELL_SHIPS, SELL_STEPS, PROC_TIMES, CITIES, sellInit, calcPrice, stepErrors, AI_TIPS };
-
-/** Foto contoh tombol "Gunakan foto contoh (prototipe)". */
 export const SAMPLE_PHOTOS: { url: string }[] = [{ url: '/products/tote-saku-denim.jpg' }, { url: '/products/tote-saku-denim-detail.jpg' }];
-/** Tarif per jam bawaan kalkulator harga (prototipe). */
 export const CALC_RATE_DEFAULT = '20000';
 export const MAX_PHOTOS = 5;
 export const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
@@ -121,14 +117,27 @@ export const listingAssistService = {
   priceReference: (category: string) => priceReference(category),
   keywords: (form: ListingDraft) => generateKeywords(form),
 
-  /** Langkah yang belum lengkap (1–5). */
   missingSteps(form: ListingDraft) {
     return [1, 2, 3, 4, 5].filter((n) => Object.keys(stepErrors(n, form)).length);
   },
 
-  /** Terbitkan / simpan perubahan. Prototipe: listing masuk dashboard, belum katalog publik. */
   async publish(form: ListingDraft, ownerId: string): Promise<Listing> {
-    const base = { title: form.title.trim(), price: num(form.price), stock: num(form.stock), owner: ownerId, img: form.photos[0]?.url || null, ph: form.photos[0] ? null : ('textile' as const) };
+    const base = {
+      title: form.title.trim(),
+      price: num(form.price),
+      stock: num(form.stock),
+      owner: ownerId,
+      img: form.photos[0]?.url || null,
+      ph: form.photos[0] ? null : ('textile' as const),
+      cat: form.cat,
+      matOrigin: form.matOrigin,
+      cond: form.cond,
+      dims: form.dims,
+      process: form.process,
+      description: form.desc,
+      keywords: form.keywords,
+      city: form.city,
+    };
     if (form.editId) {
       await productService.update(form.editId, { ...base, status: 'aktif' });
       return { ...base, id: form.editId, status: 'aktif', views: 0 };
@@ -136,17 +145,43 @@ export const listingAssistService = {
     return productService.create(base);
   },
 
-  /** Isi draf dari hasil AI Sortir atau dari listing yang diedit, lalu buka /jual. */
+  async saveDraft(form: ListingDraft, ownerId: string): Promise<Listing> {
+    const base = {
+      title: form.title.trim() || form.draft.trim() || 'Draf listing tanpa judul',
+      price: Math.max(1000, num(form.price) || 50000),
+      stock: Math.max(0, num(form.stock) || 1),
+      owner: ownerId,
+      img: form.photos[0]?.url || null,
+      ph: form.photos[0] ? null : ('textile' as const),
+      status: 'draf' as const,
+      cat: form.cat,
+      matOrigin: form.matOrigin,
+      cond: form.cond,
+      dims: form.dims,
+      process: form.process,
+      description: form.desc,
+      keywords: form.keywords,
+      city: form.city,
+    };
+    if (form.editId) {
+      await productService.update(form.editId, base);
+      return { ...base, id: form.editId, views: 0 };
+    }
+    return productService.create(base);
+  },
+
   seedDraft(patch: Partial<ListingDraft>) {
     useSell.getState().setSeed({ ...sellInit(), ...patch });
   },
+
   seedFromListing(l: Listing) {
     listingAssistService.seedDraft({ editId: l.id, title: l.title, draft: l.title, price: String(l.price), stock: String(Math.max(1, l.stock)), cat: 'Tas dan Dompet', matOrigin: 'Jeans bekas dan kanvas sisa', cond: 'baru', photos: l.img ? [{ url: l.img }] : [] });
   },
-  /** Lihat draf titipan tanpa menghapusnya (aman untuk initializer useState di StrictMode). */
+
   peekSeed(): ListingDraft | null {
     return useSell.getState().seed;
   },
+
   takeSeed(): ListingDraft | null {
     const s = useSell.getState().seed;
     useSell.getState().setSeed(null);

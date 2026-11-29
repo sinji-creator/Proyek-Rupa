@@ -73,11 +73,17 @@ export function RegisterForm() {
     setOtpErr('');
     setLoading(true);
     busyRef.current = true;
-    await authService.verifySignupOtp({ name: v.name, email: v.email, phone: v.phone, pass: v.pass });
-    setLoading(false);
-    setV((x) => ({ ...x, pass: '', pass2: '' }));
-    setStep(3);
-    toTop();
+    try {
+      await authService.verifySignupOtp({ name: v.name, email: v.email, phone: v.phone, pass: v.pass });
+      setV((x) => ({ ...x, pass: '', pass2: '' }));
+      setStep(3);
+      toTop();
+    } catch (err) {
+      busyRef.current = false;
+      setOtpErr(err instanceof Error ? err.message : 'Gagal membuat akun. Coba lagi.');
+    } finally {
+      setLoading(false);
+    }
   }
 
   function resend() {

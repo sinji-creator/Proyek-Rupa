@@ -1,14 +1,14 @@
 'use client';
 import { Stars } from '@/components/ui/Chip';
 import { Icon } from '@/components/ui/Icon';
-import { ratingDistribution, reviewsFor } from '@/lib/services/product.service';
+import { ratingDistribution, useReviews } from '@/lib/services/product.service';
 import { r1 } from '@/lib/format';
 import type { Product } from '@/types/product';
 
 /** Ulasan pembeli: rata-rata, distribusi bintang (`.bars`), daftar ulasan terverifikasi. */
 export function ReviewList({ p }: { p: Product }) {
   const dist = ratingDistribution(p.rating);
-  const reviews = reviewsFor(p.id);
+  const reviews = useReviews(p.id);
   return (
     <section className="pd-story" id="ulasan" aria-labelledby="pd-ulasan">
       <h2 id="pd-ulasan" className="h2">Ulasan pembeli</h2>

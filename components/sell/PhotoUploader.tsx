@@ -22,15 +22,13 @@ export function PhotoUploader({ form, ui, setField, setUi }: StepProps) {
         errs.push(err);
         continue;
       }
-      let url = '';
-      try {
-        url = URL.createObjectURL(f);
-      } catch {
-        url = '';
-      }
-      if (!url || !/^image\/(jpeg|jpg|png|webp)$/i.test(f.type)) {
-        const converted = await compressImageToDataUrl(f);
-        if (converted) url = converted;
+      let url = await compressImageToDataUrl(f, 900, 0.8);
+      if (!url) {
+        try {
+          url = URL.createObjectURL(f);
+        } catch {
+          url = '';
+        }
       }
       if (url) added.push({ url });
       else errs.push('Foto tidak dapat dibaca oleh browser.');

@@ -1,12 +1,14 @@
 'use client';
 /**
  * SortirService — AI Sortir Barang.
- * Foto contoh tetap memakai data simulasi lokal, sedangkan foto unggahan memanggil
- * POST /api/sortir (Computer Vision murni: EfficientNetV2 CRISP-DM / ConvNeXt-Tiny + SigLIP, tanpa Vision LLM).
+ * Foto contoh tetap memakai data simulasi lokal, sedangkan foto unggahan & teks manual memanggil
+ * POST /api/sortir. Simpan/hapus hasil analisis tersinkron ke SQLite (/api/profile/saved-analyses).
  */
-import { PRODUCTS, SELLERS, SORTIR_SAMPLES } from '@/lib/data';
+import { SORTIR_SAMPLES } from '@/lib/data';
+import { db } from '@/lib/store/db';
 import { useSortir } from '@/lib/store/sortir';
 import { analyzeSource, orderedActions, orderedActionsFor, scenario } from '@/lib/ai/sortir-engine';
+import { currentUser } from './auth.service';
 import { delay } from './util';
 import type { ActionKey, ScenarioKey, SortirOutcome, SortirScenario, SortirSource } from '@/types/ai';
 
@@ -14,9 +16,6 @@ export const SAMPLE_ENTRIES = Object.entries(SORTIR_SAMPLES) as [keyof typeof SO
 export const sampleOf = (k: keyof typeof SORTIR_SAMPLES) => SORTIR_SAMPLES[k];
 
 export const sortirService = {
-  /**
-   * Analisis contoh berjalan lokal (±2,5 dtk). Unggahan foto & teks manual dikirim ke /api/sortir.
-   */
   async analyze(src: SortirSource, onProgress?: (idx: number) => void, signal?: AbortSignal): Promise<SortirOutcome> {
     if (src.kind === 'sample') {
       onProgress?.(0);
@@ -60,36 +59,55 @@ export const sortirService = {
   recommendActionsFor: (S: SortirScenario) => orderedActionsFor(S),
   generateIdeas: (k: ScenarioKey, _action: ActionKey | null) => scenario(k).ideas,
   generateIdeasFor: (S: SortirScenario, _action: ActionKey | null) => S.ideas,
-  findCreators: (k: ScenarioKey) => scenario(k).creators.map((id) => SELLERS[id]).filter(Boolean),
-  findCreatorsFor: (S: SortirScenario) => S.creators.map((id) => SELLERS[id]).filter(Boolean),
+  findCreators: (k: ScenarioKey) => scenario(k).creators.map((id) => db().sellers[id]).filter(Boolean),
+  findCreatorsFor: (S: SortirScenario) => S.creators.map((id) => db().sellers[id]).filter(Boolean),
   getScenario: scenario,
-  /** Produk jadi dari material serupa (langkah 5). */
-  findSimilar: (k: ScenarioKey) =>
-    scenario(k).similar.map((id) => PRODUCTS.find((p) => p.id === id)).filter((p): p is NonNullable<typeof p> => !!p),
-  findSimilarFor: (S: SortirScenario) =>
-    S.similar.map((id) => PRODUCTS.find((p) => p.id === id)).filter((p): p is NonNullable<typeof p> => !!p),
 
-  /** Simpan hasil (tanpa foto) ke profil. */
+  findSimilar: (k: ScenarioKey) =>
+    scenario(k).similar.map((id) => db().products.find((p) => p.id === id)).filter((p): p is NonNullable<typeof p> => !!p),
+  findSimilarFor: (S: SortirScenario) =>
+    S.similar.map((id) => db().products.find((p) => p.id === id)).filter((p): p is NonNullable<typeof p> => !!p),
+
   async save(title: string, scen: ScenarioKey | null, customScenario?: SortirScenario | null): Promise<void> {
     const { saved, setSaved } = useSortir.getState();
+    const tempId = 's' + Date.now();
+    const scenKey = scen || 'custom';
     setSaved([
       {
-        id: 's' + Date.now(),
+        id: tempId,
         title,
         date: 'Disimpan hari ini',
-        scen: scen || 'custom',
+        scen: scenKey,
         ...(customScenario ? { customScenario } : {}),
       },
       ...saved,
     ]);
+
+    if (currentUser()) {
+      const res = await fetch('/api/profile/saved-analyses', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, scen: scenKey, customScenario: customScenario || null }),
+      }).catch(() => null);
+      if (res?.ok) {
+        const data = await res.json();
+        if (data?.item) {
+          useSortir.getState().setSaved(
+            useSortir.getState().saved.map((x) => (x.id === tempId ? data.item : x)),
+          );
+        }
+      }
+    }
   },
 
   async removeSaved(id: string): Promise<void> {
     const { saved, setSaved } = useSortir.getState();
     setSaved(saved.filter((x) => x.id !== id));
+    if (currentUser()) {
+      await fetch(`/api/profile/saved-analyses?id=${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+    }
   },
 
-  /** Buka lagi hasil tersimpan di halaman /sortir (langkah 2). */
   openSaved(scen: string, customScenario?: SortirScenario) {
     if (customScenario) {
       useSortir.getState().resetFlow({

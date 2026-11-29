@@ -3,14 +3,14 @@ import Link from 'next/link';
 import { LinkArrow, ButtonLink } from '@/components/ui/Button';
 import { Avatar, MatTag } from '@/components/ui/Chip';
 import { FavButton, ProductCard, ProductThumb, productHref } from '@/components/product/ProductCard';
-import { getSeller } from '@/lib/services/product.service';
+import { useSeller } from '@/lib/services/product.service';
 import { rp } from '@/lib/format';
 import type { Product } from '@/types/product';
 import { SecHead } from './SecHead';
 
 /** 01 Produk Pilihan: kartu editorial besar (`.lead`) + 3 kartu. */
 export function FeaturedSection({ lead, story, rest }: { lead?: Product; story: string; rest: Product[] }) {
-  const s = lead ? getSeller(lead.seller) : null;
+  const s = useSeller(lead?.seller || '');
   return (
     <section className="wrap sec" aria-labelledby="sec-pilihan">
       <SecHead n="01" id="sec-pilihan" title="Produk Pilihan" sub="Dipilih karena cerita bahannya jelas dan pengerjaannya rapi." action={<LinkArrow href="/jelajahi">Lihat semua produk</LinkArrow>} />

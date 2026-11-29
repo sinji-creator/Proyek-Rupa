@@ -3,13 +3,14 @@ import { Guard } from '@/components/auth/Guard';
 import { Button, ButtonLink } from '@/components/ui/Button';
 import { EmptyState } from '@/components/ui/Boxes';
 import { ProductCard } from '@/components/product/ProductCard';
-import { getProduct } from '@/lib/services/product.service';
+import { useDb } from '@/lib/store/db';
 import { cartService, useWishIds } from '@/lib/services/cart.service';
 import type { Product } from '@/types/product';
 
 function WishlistBody() {
   const ids = useWishIds();
-  const list = ids.map((id) => getProduct(id)).filter((p): p is Product => !!p);
+  const products = useDb((s) => s.products);
+  const list = ids.map((id) => products.find((p) => p.id === id)).filter((p): p is Product => !!p);
   return (
     <div className="page wrap">
       <h1 className="h1" style={{ marginBottom: 8 }}>Wishlist</h1>

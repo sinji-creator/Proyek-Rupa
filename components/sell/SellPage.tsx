@@ -76,12 +76,28 @@ function SellForm({ me }: { me: Account }) {
   };
   const doPublish = async () => {
     const wasEdit = isEdit;
-    await listingAssistService.publish(form, me.id);
-    setConfirm(false);
-    setFormState(fresh());
-    setUiState(uiInit());
-    router.push('/dashboard?tab=listings');
-    toast(wasEdit ? 'Perubahan listing disimpan' : 'Listing terbit di dashboard-mu (prototipe: belum masuk katalog publik)');
+    try {
+      await listingAssistService.publish(form, me.id);
+      setConfirm(false);
+      setFormState(fresh());
+      setUiState(uiInit());
+      router.push('/dashboard?tab=listings');
+      toast(wasEdit ? 'Perubahan listing disimpan' : 'Listing terbit dan masuk ke katalog Rupa');
+    } catch (err) {
+      setConfirm(false);
+      toast(err instanceof Error ? err.message : 'Gagal menerbitkan listing', { kind: 'warn' });
+    }
+  };
+  const doSaveDraft = async () => {
+    try {
+      await listingAssistService.saveDraft(form, me.id);
+      setFormState(fresh());
+      setUiState(uiInit());
+      router.push('/dashboard?tab=listings');
+      toast('Draf tersimpan. Lanjutkan kapan saja dari dashboard.', { kind: 'info' });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal menyimpan draf', { kind: 'warn' });
+    }
   };
   const cancelEdit = () => { setFormState(fresh()); setUiState(uiInit()); router.push('/dashboard'); };
 
@@ -95,7 +111,7 @@ function SellForm({ me }: { me: Account }) {
         <div className="col gap-8"><h1 className="h1">{headTitle}</h1><p className="muted">Isi bertahap. Semua saran AI bisa kamu ubah sebelum listing terbit.</p></div>
         <div className="row gap-8 wrapf">
           {isEdit ? <button type="button" className="btn btn-ghost" onClick={cancelEdit}>Batalkan edit</button> : null}
-          <button type="button" className="btn btn-secondary" onClick={() => toast('Draf tersimpan (simulasi). Lanjutkan kapan saja dari dashboard.', { kind: 'info' })}>Simpan draf</button>
+          <button type="button" className="btn btn-secondary" onClick={() => void doSaveDraft()}>Simpan draf</button>
         </div>
       </div>
       <div className="sell">

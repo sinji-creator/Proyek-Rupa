@@ -28,6 +28,21 @@ export function PaymentPage({ id }: { id: string }) {
 function PaymentView({ id }: { id: string }) {
   const p = usePayment(id);
   const [leaving, setLeaving] = useState(false);
+  const [loading, setLoading] = useState(!p);
+
+  useEffect(() => {
+    if (p) {
+      setLoading(false);
+      return;
+    }
+    let active = true;
+    setLoading(true);
+    void paymentService.loadById(id).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, [id, p]);
+
   return (
     <div className="page wrap co-pad">
       <nav className="crumbs" aria-label="Breadcrumb">
@@ -36,7 +51,7 @@ function PaymentView({ id }: { id: string }) {
         <span aria-current="page">Pembayaran</span>
       </nav>
       <h1 className="h1" style={{ marginBottom: 24 }}>Pembayaran</h1>
-      {leaving ? (
+      {leaving || loading ? (
         <div className="col gap-16" aria-busy="true"><Skeleton w="40%" h={36} /><Skeleton h={200} /></div>
       ) : !p ? (
         <div className="empty">

@@ -2,7 +2,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { safeStorage } from './storage';
-import { SEED_CART } from '@/lib/data';
 import type { CartItem } from '@/types/order';
 
 interface CartState {
@@ -14,7 +13,7 @@ interface CartState {
 export const useCart = create<CartState>()(
   persist(
     (set) => ({
-      items: SEED_CART,
+      items: [],
       setItems: (items) => set({ items }),
     }),
     { name: 'rupa-cart', storage: safeStorage, skipHydration: true },

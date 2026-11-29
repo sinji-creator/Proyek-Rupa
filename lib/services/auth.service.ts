@@ -1,28 +1,18 @@
 'use client';
 /**
- * AuthService — MOCK. Akun demo dibaca dari accounts-demo.json.
- *
- * Kata sandi tidak pernah masuk store/localStorage. Kata sandi akun baru / yang direset
- * hanya disimpan di memori modul ini (hilang saat halaman dimuat ulang).
- *
- * Titik pengganti Supabase Auth:
- *  - register()       → supabase.auth.signUp({ email, password, options: { data: { name, phone } } })
- *  - verifySignupOtp()→ supabase.auth.verifyOtp({ email, token, type: 'signup' })
- *  - login()          → supabase.auth.signInWithPassword({ email, password })
- *  - requestReset()   → supabase.auth.resetPasswordForEmail(email)
- *  - verifyResetOtp() → supabase.auth.verifyOtp({ email, token, type: 'recovery' })
- *  - resetPassword()  → supabase.auth.updateUser({ password })
- *  - logout()         → supabase.auth.signOut()
+ * AuthService — terhubung ke Route Handlers /api/auth/* (SQLite + Prisma + bcryptjs + cookie bertanda tangan).
  */
 import { __DEMO_PASSWORDS, AUTH_NOTE, LOGIN_MAX_ATTEMPTS, OTP_DEMO } from '@/lib/data';
 import { useDb, db, dbPatch } from '@/lib/store/db';
+import { hydrateFromServer } from '@/lib/store/bootstrap';
 import { useSession } from '@/lib/store/session';
 import { useSortir } from '@/lib/store/sortir';
+import { useCart } from '@/lib/store/cart';
+import { useWishlist } from '@/lib/store/wishlist';
 import { maskEmail } from '@/lib/format';
 import { delay } from './util';
-import type { Account } from '@/types/user';
+import type { Account, BuyerProfile } from '@/types/user';
 
-/** Kata sandi di memori saja (akun baru & hasil reset). */
 const memPasswords = new Map<string, string>();
 let lastLogoutAt = 0;
 const passwordOf = (id: string) => memPasswords.get(id) ?? __DEMO_PASSWORDS[id];
@@ -33,41 +23,68 @@ export const LOCKED_MSG = 'Terlalu banyak percobaan gagal. Coba lagi dalam 15 me
 export const OTP_TOO_MANY = 'Terlalu banyak percobaan. Kirim ulang kode untuk mencoba lagi.';
 export const MAX_ATTEMPTS = LOGIN_MAX_ATTEMPTS;
 export const EMAIL_TAKEN_MSG = 'Email ini sudah terdaftar. Masuk, atau atur ulang kata sandi jika lupa.';
-/** Kode OTP simulasi yang ditampilkan sebagai petunjuk di formulir verifikasi (seperti prototipe). */
 export const OTP_HINT_CODE = OTP_DEMO;
 export { maskEmail };
 
 export type LoginResult = { ok: true; account: Account } | { ok: false; error: string; attempts: number; locked?: boolean };
 
-/** Sinkronkan profil pembeli dengan akun yang masuk. */
-function syncProfile(acc: Account) {
-  dbPatch((s) => ({ profile: { ...s.profile, name: acc.name, email: acc.email, phone: acc.phone || '' } }));
+function syncProfile(acc: Account, profile?: BuyerProfile | null) {
+  dbPatch((s) => ({
+    accounts: [acc, ...s.accounts.filter((a) => a.id !== acc.id)],
+    profile: profile || { ...s.profile, name: acc.name, email: acc.email, phone: acc.phone || '' },
+  }));
 }
 
 export const authService = {
-  /** attempts = jumlah gagal sebelumnya di formulir ini. */
   async login(email: string, pass: string, attempts: number): Promise<LoginResult> {
     if (attempts >= MAX_ATTEMPTS) return { ok: false, error: LOCKED_MSG, attempts, locked: true };
-    await delay(900);
-    const acc = findByEmail(email);
-    if (!acc || passwordOf(acc.id) !== pass) {
+
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password: pass }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        const acc: Account = data.account;
+        useSession.getState().setUser(acc.id, acc.role);
+        syncProfile(acc, data.profile);
+        await hydrateFromServer(true);
+        return { ok: true, account: acc };
+      }
+      if (res.status === 403) {
+        return { ok: false, attempts, error: data.error };
+      }
       const n = attempts + 1;
-      return { ok: false, attempts: n, locked: n >= MAX_ATTEMPTS, error: n >= MAX_ATTEMPTS ? LOCKED_MSG : 'Email atau kata sandi salah. Sisa percobaan: ' + (MAX_ATTEMPTS - n) + '.' };
+      return {
+        ok: false,
+        attempts: n,
+        locked: n >= MAX_ATTEMPTS,
+        error: n >= MAX_ATTEMPTS ? LOCKED_MSG : `${data.error || 'Email atau kata sandi salah.'} Sisa percobaan: ${MAX_ATTEMPTS - n}.`,
+      };
+    } catch {
+      const n = attempts + 1;
+      return {
+        ok: false,
+        attempts: n,
+        locked: n >= MAX_ATTEMPTS,
+        error: 'Tidak dapat terhubung ke server. Coba lagi sebentar.',
+      };
     }
-    if (acc.status === 'diblokir') {
-      return { ok: false, attempts, error: 'Akun ini dinonaktifkan karena melanggar aturan marketplace. Hubungi tim bantuan Rupa.' };
-    }
-    useSession.getState().setUser(acc.id, acc.role);
-    syncProfile(acc);
-    return { ok: true, account: acc };
   },
 
   logout() {
     lastLogoutAt = Date.now();
     useSession.getState().setUser(null);
+    useCart.getState().setItems([]);
+    useWishlist.getState().setIds([]);
+    useSortir.getState().setSaved([]);
+    fetch('/api/auth/logout', { method: 'POST' })
+      .then(() => hydrateFromServer(true))
+      .catch(() => {});
   },
 
-  /** true sesaat setelah keluar — halaman berakun lalu ke beranda, bukan ke Masuk. */
   justLoggedOut() {
     return Date.now() - lastLogoutAt < 3000;
   },
@@ -76,14 +93,12 @@ export const authService = {
     return !!findByEmail(email);
   },
 
-  /** Kirim OTP pendaftaran (simulasi). Validasi formulir dilakukan dengan registerSchema. */
   async register(dto: { name: string; email: string; phone: string; pass: string }): Promise<{ ok: true } | { ok: false; field: 'email'; error: string }> {
     if (findByEmail(dto.email)) return { ok: false, field: 'email', error: EMAIL_TAKEN_MSG };
-    await delay(900);
+    await delay(500);
     return { ok: true };
   },
 
-  /** Cek OTP. tries = jumlah salah sebelumnya. */
   checkOtp(code: string, tries: number, emailMustExist?: string): { ok: true } | { ok: false; error: string; tries: number } {
     const c = String(code).replace(/\D/g, '');
     if (tries >= 5) return { ok: false, error: OTP_TOO_MANY, tries };
@@ -96,20 +111,31 @@ export const authService = {
     return { ok: true };
   },
 
-  /** Setelah OTP benar: buat akun dan langsung masuk. */
   async verifySignupOtp(dto: { name: string; email: string; phone: string; pass: string }): Promise<Account> {
-    await delay(800);
-    const acc: Account = { id: 'u' + Date.now(), name: dto.name.trim(), email: dto.email.trim().toLowerCase(), phone: dto.phone.trim(), role: 'user', status: 'aktif', joined: 'Oktober 2026', shop: null };
+    const res = await fetch('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: dto.name,
+        email: dto.email,
+        phone: dto.phone,
+        password: dto.pass,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Gagal mendaftar');
+    }
+    const acc: Account = data.account;
     memPasswords.set(acc.id, dto.pass);
-    dbPatch((s) => ({ accounts: [...s.accounts, acc] }));
     useSession.getState().setUser(acc.id, acc.role);
-    syncProfile(acc);
+    syncProfile(acc, data.profile);
+    await hydrateFromServer(true);
     return acc;
   },
 
-  /** Selalu berhasil — pesan netral, tidak membocorkan apakah email terdaftar. */
   async requestReset(_email: string): Promise<void> {
-    await delay(900);
+    await delay(500);
   },
 
   isSamePassword(email: string, pass: string) {
@@ -117,9 +143,16 @@ export const authService = {
     return !!acc && passwordOf(acc.id) === pass;
   },
 
-  /** Simpan kata sandi baru; semua sesi akun itu dikeluarkan. */
   async resetPassword(email: string, pass: string): Promise<void> {
-    await delay(900);
+    const res = await fetch('/api/auth/reset-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, newPassword: pass }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'Gagal mengatur ulang kata sandi');
+    }
     const acc = findByEmail(email);
     if (acc) {
       memPasswords.set(acc.id, pass);
@@ -127,7 +160,6 @@ export const authService = {
     }
   },
 
-  /** Catatan alasan dialihkan ke halaman Masuk, berdasarkan rute tujuan. */
   loginNote(next: string | null): string {
     if (!next) return '';
     const map: [RegExp, string][] = [
@@ -139,7 +171,6 @@ export const authService = {
   },
 };
 
-/** Akun yang sedang masuk (reaktif), atau null untuk tamu. */
 export function useCurrentUser(): Account | null {
   const uid = useSession((s) => s.userId);
   const accounts = useDb((s) => s.accounts);
@@ -151,7 +182,6 @@ export const currentUser = (): Account | null => {
   return uid ? db().accounts.find((a) => a.id === uid) || null : null;
 };
 
-/** Hapus jejak lokal lain saat keluar (tidak menghapus data contoh). */
 export function clearLocalOnLogout() {
   useSortir.getState().resetFlow();
 }

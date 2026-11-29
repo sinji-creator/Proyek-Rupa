@@ -1,11 +1,11 @@
 'use client';
 /**
- * CartService + wishlist. Sekarang store Zustand (persisted).
- * TODO(Supabase): tabel cart_items & wishlists per userId.
+ * CartService + wishlist — tersinkron ke SQLite (/api/cart & /api/wishlist) saat pengguna masuk.
  */
 import { useMemo } from 'react';
 import { useCart } from '@/lib/store/cart';
 import { useWishlist } from '@/lib/store/wishlist';
+import { useDb } from '@/lib/store/db';
 import { toast } from '@/lib/store/toast';
 import { currentUser } from './auth.service';
 import { getProduct, getSeller } from './product.service';
@@ -39,7 +39,6 @@ const items = () => useCart.getState().items;
 const setItems = (v: CartItem[]) => useCart.getState().setItems(v);
 
 export const cartService = {
-  /** Tambah ke keranjang dengan batas stok. Mengembalikan false bila gagal. */
   async add(productId: string, qty = 1, opts: { silent?: boolean } = {}): Promise<boolean> {
     const p = getProduct(productId);
     if (!p) return false;
@@ -54,9 +53,20 @@ export const cartService = {
       return false;
     }
     setItems(ex ? items().map((c) => (c.id === productId ? { id: productId, qty: want } : c)) : [...items(), { id: productId, qty }]);
+    if (currentUser()) {
+      fetch('/api/cart', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productId, qty }),
+      })
+        .then((r) => r.json())
+        .then((d) => { if (d?.ok && Array.isArray(d.items)) setItems(d.items); })
+        .catch(() => {});
+    }
     if (!opts.silent) toast(p.title + ' masuk keranjang', { actionLabel: 'Lihat keranjang', href: '/keranjang' });
     return true;
   },
+
   async setQty(productId: string, q: number): Promise<void> {
     const p = getProduct(productId);
     if (!p) return;
@@ -66,15 +76,44 @@ export const cartService = {
       return;
     }
     setItems(items().map((c) => (c.id === productId ? { id: productId, qty: q } : c)));
+    if (currentUser()) {
+      fetch('/api/cart', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ productId, qty: q }),
+      }).catch(() => {});
+    }
   },
+
   async remove(productId: string): Promise<void> {
     const prev = items();
     setItems(prev.filter((c) => c.id !== productId));
-    toast('Produk dihapus dari keranjang', { kind: 'info', actionLabel: 'Urungkan', action: () => setItems(prev) });
+    if (currentUser()) {
+      fetch(`/api/cart?productId=${encodeURIComponent(productId)}`, { method: 'DELETE' }).catch(() => {});
+    }
+    toast('Produk dihapus dari keranjang', {
+      kind: 'info',
+      actionLabel: 'Urungkan',
+      action: () => {
+        setItems(prev);
+        if (currentUser()) {
+          fetch('/api/cart', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ items: prev }),
+          }).catch(() => {});
+        }
+      },
+    });
   },
+
   async clear(): Promise<void> {
     setItems([]);
+    if (currentUser()) {
+      fetch('/api/cart', { method: 'DELETE' }).catch(() => {});
+    }
   },
+
   inCart(productId: string) {
     return items().some((c) => c.id === productId);
   },
@@ -83,30 +122,54 @@ export const cartService = {
 export function useCartItems() {
   return useCart((s) => s.items);
 }
+
 export function useCartCount() {
   return useCart((s) => s.items.reduce((a, c) => a + c.qty, 0));
 }
+
 export function useCartGroups(): CartGroup[] {
   const list = useCart((s) => s.items);
-  return useMemo(() => groupBySeller(list), [list]);
+  const products = useDb((s) => s.products);
+  const sellers = useDb((s) => s.sellers);
+  return useMemo(() => {
+    void products;
+    void sellers;
+    return groupBySeller(list);
+  }, [list, products, sellers]);
 }
 
-/* ---------- wishlist ---------- */
 export const wishlistService = {
-  /**
-   * Simpan/hapus. Mengembalikan 'login' bila tamu — pemanggil mengarahkan ke
-   * /masuk?next=... dengan catatan "Masuk untuk menyimpan produk ke wishlist."
-   */
   async toggle(productId: string): Promise<'added' | 'removed' | 'login'> {
     if (!currentUser()) return 'login';
     const { ids, setIds } = useWishlist.getState();
     const on = ids.indexOf(productId) >= 0;
+    const optimistic = on ? ids.filter((x) => x !== productId) : [productId, ...ids];
+    setIds(optimistic);
+
+    fetch('/api/wishlist', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ productId, mode: on ? 'remove' : 'add' }),
+    })
+      .then((r) => r.json())
+      .then((d) => { if (d?.ok && Array.isArray(d.ids)) setIds(d.ids); })
+      .catch(() => {});
+
     if (on) {
-      setIds(ids.filter((x) => x !== productId));
-      toast('Dihapus dari wishlist', { kind: 'info', actionLabel: 'Urungkan', action: () => setIds([...useWishlist.getState().ids, productId]) });
+      toast('Dihapus dari wishlist', {
+        kind: 'info',
+        actionLabel: 'Urungkan',
+        action: () => {
+          setIds([productId, ...useWishlist.getState().ids.filter((x) => x !== productId)]);
+          fetch('/api/wishlist', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ productId, mode: 'add' }),
+          }).catch(() => {});
+        },
+      });
       return 'removed';
     }
-    setIds([...ids, productId]);
     toast('Disimpan ke wishlist', { actionLabel: 'Lihat wishlist', href: '/wishlist' });
     return 'added';
   },
@@ -117,6 +180,7 @@ export const WISH_LOGIN_NOTE = 'Masuk untuk menyimpan produk ke wishlist.';
 export function useWishIds() {
   return useWishlist((s) => s.ids);
 }
+
 export function useIsWished(id: string) {
   return useWishlist((s) => s.ids.indexOf(id) >= 0);
 }

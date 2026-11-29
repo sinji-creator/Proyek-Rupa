@@ -9,7 +9,7 @@ import { QtyStepper } from '@/components/ui/Field';
 import { Icon } from '@/components/ui/Icon';
 import { ChatModal, ReasonModal } from '@/components/modals/SharedModals';
 import { ProductCard, productHref, useWishToggle } from '@/components/product/ProductCard';
-import { categoryLabel, conditionLabel, exploreHref, getProduct, getSeller, relatedProducts, useCatalog, useIsHidden } from '@/lib/services/product.service';
+import { categoryLabel, conditionLabel, exploreHref, productService, relatedProducts, useCatalog, useIsHidden, useProduct, useSeller } from '@/lib/services/product.service';
 import { cartService, useCartItems } from '@/lib/services/cart.service';
 import { moderationService, REPORT_REASONS } from '@/lib/services/moderation.service';
 import { useCurrentUser } from '@/lib/services/auth.service';
@@ -18,11 +18,12 @@ import { cx, r1, rp } from '@/lib/format';
 import { ProductGallery } from './ProductGallery';
 import { MaterialStory } from './MaterialStory';
 import { ReviewList } from './ReviewList';
+import { useEffect } from 'react';
 
 /** Detail produk `/produk/[id]`. */
 export function ProductDetail({ id }: { id: string }) {
-  const p = getProduct(id)!;
-  const s = getSeller(p.seller);
+  const p = useProduct(id);
+  const s = useSeller(p?.seller || '');
   const router = useRouter();
   const me = useCurrentUser();
   const hidden = useIsHidden(id);
@@ -32,6 +33,12 @@ export function ProductDetail({ id }: { id: string }) {
   const [qty, setQty] = useState(1);
   const [chat, setChat] = useState(false);
   const [report, setReport] = useState(false);
+
+  useEffect(() => {
+    if (!p) void productService.getDetail(id);
+  }, [id, p]);
+
+  if (!p) return null;
 
   const soldOut = p.stock <= 0;
   const here = productHref(id);

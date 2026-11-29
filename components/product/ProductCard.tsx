@@ -7,7 +7,7 @@ import { Icon } from '@/components/ui/Icon';
 import { Avatar, MatTag } from '@/components/ui/Chip';
 import { Placeholder } from '@/components/ui/Placeholder';
 import { useIsWished, wishlistService, WISH_LOGIN_NOTE } from '@/lib/services/cart.service';
-import { getSeller } from '@/lib/services/product.service';
+import { useSeller } from '@/lib/services/product.service';
 import { useHydrated } from '@/lib/store';
 import { cx, rp } from '@/lib/format';
 import type { Product } from '@/types/product';
@@ -40,7 +40,7 @@ export function FavButton({ p }: { p: Product }) {
 /** Foto produk atau placeholder material jujur. Dipakai di kartu, keranjang, pesanan. */
 export function ProductThumb({ p, sizes = '(max-width: 760px) 50vw, 25vw', priority }: { p: Product; sizes?: string; priority?: boolean }) {
   return p.img ? (
-    <Image className="pc-img" src={p.img} alt={productAlt(p)} fill sizes={sizes} priority={priority} />
+    <Image className="pc-img" src={p.img} alt={productAlt(p)} fill sizes={sizes} priority={priority} referrerPolicy="no-referrer" />
   ) : (
     <Placeholder kind={p.ph} />
   );
@@ -48,7 +48,7 @@ export function ProductThumb({ p, sizes = '(max-width: 760px) 50vw, 25vw', prior
 
 /** Kartu produk (`.pc`) persis seperti prototipe. */
 export function ProductCard({ p, priority, showSoldOut, footer }: { p: Product; priority?: boolean; /** Label "Stok habis" (Jelajahi, Wishlist). */ showSoldOut?: boolean; footer?: ReactNode }) {
-  const s = getSeller(p.seller);
+  const s = useSeller(p.seller);
   return (
     <article className="pc">
       <div className="pc-media">

@@ -2,7 +2,7 @@
 import { useEffect } from 'react';
 import { Button } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
-import { CONDITION_ENTRIES, MATERIAL_ENTRIES, PRICE_OPTIONS, SELLER_CITIES, materialCount } from '@/lib/services/product.service';
+import { CONDITION_ENTRIES, MATERIAL_ENTRIES, PRICE_OPTIONS, useCatalog, useSellerCities } from '@/lib/services/product.service';
 import { cx } from '@/lib/format';
 import type { ProductFilter } from '@/types/product';
 
@@ -12,6 +12,9 @@ const toggleIn = <T,>(arr: T[], v: T) => (arr.indexOf(v) >= 0 ? arr.filter((x) =
 export function FilterPanel({ f, count, open, onClose, onChange, onReset }: {
   f: ProductFilter; count: number; open: boolean; onClose: () => void; onChange: (patch: Partial<ProductFilter>) => void; onReset: () => void;
 }) {
+  const catalog = useCatalog();
+  const sellerCities = useSellerCities();
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -36,7 +39,7 @@ export function FilterPanel({ f, count, open, onClose, onChange, onReset }: {
         {MATERIAL_ENTRIES.map(([m, l]) => (
           <label key={m} className="check">
             <input type="checkbox" checked={f.mats.indexOf(m) >= 0} onChange={() => onChange({ mats: toggleIn(f.mats, m) })} />{l}
-            <span className="muted" style={{ marginLeft: 'auto', fontSize: 12.5 }}>{materialCount(m)}</span>
+            <span className="muted" style={{ marginLeft: 'auto', fontSize: 12.5 }}>{catalog.filter((p) => p.mats.indexOf(m) >= 0).length}</span>
           </label>
         ))}
       </fieldset>
@@ -51,7 +54,7 @@ export function FilterPanel({ f, count, open, onClose, onChange, onReset }: {
         <label htmlFor="f-city" className="sr">Lokasi penjual</label>
         <select id="f-city" className="input" value={f.city} onChange={(e) => onChange({ city: e.target.value })}>
           <option value="">Semua lokasi</option>
-          {SELLER_CITIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          {sellerCities.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
       </fieldset>
       <fieldset>

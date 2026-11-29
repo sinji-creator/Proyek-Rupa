@@ -1,20 +1,15 @@
 'use client';
 import { useEffect } from 'react';
 import { rehydrateAll } from '@/lib/store';
-import { useSession } from '@/lib/store/session';
-import { db } from '@/lib/store/db';
+import { hydrateFromServer } from '@/lib/store/bootstrap';
 
 /**
  * Membaca store persisted dari localStorage setelah mount (hindari hydration mismatch),
- * lalu menyamakan cookie sesi (dibaca proxy.ts) dengan isi store.
+ * lalu menyinkronkan data aplikasi dan sesi dari backend SQLite (/api/bootstrap).
  */
 export function StoreHydrator() {
   useEffect(() => {
-    void rehydrateAll().then(() => {
-      const { userId, setUser } = useSession.getState();
-      const acc = userId ? db().accounts.find((a) => a.id === userId) : null;
-      setUser(acc ? acc.id : null, acc?.role);
-    });
+    void rehydrateAll().then(() => hydrateFromServer());
   }, []);
   return null;
 }

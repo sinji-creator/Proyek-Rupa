@@ -9,6 +9,7 @@ import { ErrorText, Field, Input, Select, Textarea } from '@/components/ui/Field
 import { Stepper } from '@/components/ui/Stepper';
 import { useCartCount, useCartGroups, type CartGroup } from '@/lib/services/cart.service';
 import { CHECKOUT_CITIES, CHECKOUT_STEPS, calcShipping, checkoutInit, checkoutService, shipFor, validateStep } from '@/lib/services/checkout.service';
+import { toast } from '@/lib/store/toast';
 import { rp } from '@/lib/format';
 import type { Account } from '@/types/user';
 import type { CheckoutForm } from '@/types/order';
@@ -65,10 +66,11 @@ function CheckoutFlow({ me }: { me: Account }) {
     try {
       const { payment } = await checkoutService.placeOrder(groups, form, me.id);
       router.push(payment ? '/pembayaran/' + payment.id : '/checkout/berhasil');
-    } catch {
+    } catch (err) {
       placed.current = false;
       setFrozen(null);
       setPlacing(false);
+      toast(err instanceof Error ? err.message : 'Gagal membuat pesanan. Periksa kembali keranjangmu.');
     }
   };
 

@@ -3,24 +3,21 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { safeStorage } from './storage';
 import {
+  PRODUCTS, REVIEWS, SELLERS,
   SEED_ACCOUNTS, SEED_DISPUTES, SEED_LISTINGS, SEED_ORDERS, SEED_PROFILE, SEED_REPORTS,
   SEED_SELLER_ORDERS, SEED_SELLER_REVIEWS,
 } from '@/lib/data';
 import type { Account, BuyerProfile } from '@/types/user';
 import type { Order, SellerOrder, SellerReview } from '@/types/order';
 import type { Payment } from '@/types/payment';
-import type { Listing } from '@/types/product';
+import type { Listing, Product, Review, Seller } from '@/types/product';
 import type { Dispute, Report, ThreadMessage } from '@/types/social';
 
-/**
- * "Database" mock di browser. Ini satu-satunya tempat data yang berubah disimpan
- * selama fase frontend. Hanya lib/services yang menulis ke sini; komponen membaca
- * lewat hook selector (useDb(s => s.orders)) dan menulis lewat service.
- *
- * TODO(Supabase): setiap koleksi di bawah = satu tabel (lihat design/diagrams/erd.png).
- */
 export interface DbState {
   accounts: Account[];
+  products: Product[];
+  sellers: Record<string, Seller>;
+  reviews: Record<string, Review[]>;
   orders: Order[];
   payments: Payment[];
   listings: Listing[];
@@ -34,6 +31,7 @@ export interface DbState {
   profile: BuyerProfile;
   /** Hasil halaman "berhasil" terakhir (checkout COD / pembayaran berhasil). */
   lastSuccess: { title: string; text: string; orderIds: string[] };
+  hydratedFromServer: boolean;
   /** Patch generik — dipakai service. */
   patch: (fn: (s: DbState) => Partial<DbState>) => void;
   reset: () => void;
@@ -41,6 +39,9 @@ export interface DbState {
 
 const seed = () => ({
   accounts: SEED_ACCOUNTS,
+  products: PRODUCTS,
+  sellers: SELLERS,
+  reviews: REVIEWS,
   orders: SEED_ORDERS,
   payments: [] as Payment[],
   listings: SEED_LISTINGS,
@@ -52,6 +53,7 @@ const seed = () => ({
   threads: { laras: [{ from: 'them', text: 'Halo! Ada yang bisa dibantu soal produknya?', time: 'Kemarin' }] } as Record<string, ThreadMessage[]>,
   profile: SEED_PROFILE as BuyerProfile,
   lastSuccess: { title: 'Pesanan dibuat', text: '', orderIds: [] as string[] },
+  hydratedFromServer: false,
 });
 
 export const useDb = create<DbState>()(
@@ -61,7 +63,15 @@ export const useDb = create<DbState>()(
       patch: (fn) => set((s) => fn(s)),
       reset: () => set(seed()),
     }),
-    { name: 'rupa-db', storage: safeStorage, skipHydration: true, version: 1 },
+    {
+      name: 'rupa-db',
+      storage: safeStorage,
+      skipHydration: true,
+      version: 2,
+      partialize: (state) => ({
+        lastSuccess: state.lastSuccess,
+      }) as DbState,
+    },
   ),
 );
 

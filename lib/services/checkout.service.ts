@@ -1,22 +1,18 @@
 'use client';
 /**
- * CheckoutService — ongkir simulasi, validasi, dan pembuatan pesanan.
- * Ongkir: kota sama 9.000, sesama Jawa 15.000, lainnya 32.000; ekspres +12.000.
- * TODO(Supabase): placeOrder → route handler POST /api/orders (lockStock + insert orders) lalu PaymentService.createCharge.
+ * CheckoutService — ongkir simulasi, validasi, dan pembuatan pesanan ke POST /api/orders.
  */
-import { BANKS, CITIES, JAWA, TODAY, WALLETS } from '@/lib/data';
+import { BANKS, CITIES, JAWA, WALLETS } from '@/lib/data';
 import { dbPatch } from '@/lib/store/db';
+import { hydrateFromServer } from '@/lib/store/bootstrap';
 import { addressSchema, fieldErrors } from '@/lib/validation';
-import { delay } from './util';
+import { toast } from '@/lib/store/toast';
 import { cartService, type CartGroup } from './cart.service';
-import { paymentService } from './payment.service';
-import { orderTotal } from './order.service';
 import type { CheckoutForm, Order, PayMethod, ShipOption } from '@/types/order';
 import type { Payment } from '@/types/payment';
 
 export { BANKS, WALLETS };
 
-/** Pilihan kota di form alamat checkout (urut abjad seperti prototipe). */
 export const CHECKOUT_CITIES: string[] = [...CITIES].sort();
 
 export function shipOptions(from: string, to: string): ShipOption[] {
@@ -33,7 +29,8 @@ export function shipFor(g: CartGroup, form: Pick<CheckoutForm, 'city' | 'ship'>)
   return shipOptions(g.seller.city, form.city).find((o) => o.id === (form.ship[g.sid] || 'reg'))!;
 }
 
-export const calcShipping = (groups: CartGroup[], form: Pick<CheckoutForm, 'city' | 'ship'>) => groups.reduce((a, g) => a + shipFor(g, form).cost, 0);
+export const calcShipping = (groups: CartGroup[], form: Pick<CheckoutForm, 'city' | 'ship'>) =>
+  groups.reduce((a, g) => a + shipFor(g, form).cost, 0);
 
 export const PAY_OPTIONS = (multiSeller: boolean): { id: PayMethod; label: string; desc: string; disabled: boolean }[] => [
   { id: 'va', label: 'Transfer virtual account', desc: 'BCA, BNI, BRI, Mandiri, atau Permata', disabled: false },
@@ -60,27 +57,42 @@ export const checkoutInit = (name = 'Dinda Pratiwi', phone = '0812 3456 7890'): 
 
 export const checkoutService = {
   calcShipping,
-  /**
-   * Buat satu pesanan per penjual. Non-COD → satu tagihan untuk semua paket.
-   * COD → pesanan langsung "Dikemas penjual".
-   */
-  async placeOrder(groups: CartGroup[], c: CheckoutForm, buyerId: string): Promise<{ orders: Order[]; payment: Payment | null }> {
-    await delay(1300);
-    const base = 'UPL-2610-0' + (500 + Math.floor(Math.random() * 400));
-    const cod = c.pay === 'cod';
-    const made: Order[] = groups.map((g, i) => ({
-      id: base + '-' + String.fromCharCode(65 + i), date: TODAY, seller: g.sid, buyer: buyerId,
-      items: g.items.map((it) => ({ id: it.p.id, qty: it.qty })), ship: shipFor(g, c).cost,
-      status: cod ? 'dikemas' : 'menunggu', note: cod ? 'Bayar di tempat (COD): siapkan uang tunai saat kurir tiba.' : '',
+
+  async placeOrder(groups: CartGroup[], c: CheckoutForm, _buyerId: string): Promise<{ orders: Order[]; payment: Payment | null }> {
+    const formattedGroups = groups.map((g) => ({
+      ...g,
+      shipCost: shipFor(g, c).cost,
     }));
-    const ids = made.map((o) => o.id);
-    dbPatch((s) => ({ orders: [...made, ...s.orders] }));
-    await cartService.clear();
-    if (cod) {
-      dbPatch(() => ({ lastSuccess: { title: 'Pesanan dibuat', text: 'Bayar tunai ke kurir saat paket tiba. Penjual sudah diberi tahu dan mulai mengemas pesananmu.', orderIds: ids } }));
-      return { orders: made, payment: null };
+
+    const res = await fetch('/api/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ groups: formattedGroups, checkoutForm: c }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      const msg = data.error || 'Gagal membuat pesanan';
+      toast(msg, { kind: 'warn' });
+      throw new Error(msg);
     }
-    const payment = await paymentService.createCharge(ids, made.reduce((a, o) => a + orderTotal(o), 0), c.pay as Exclude<PayMethod, 'cod'>, c.bank, c.wallet);
-    return { orders: made, payment };
+
+    const { orders, payment } = data as { orders: Order[]; payment: Payment | null };
+    const ids = orders.map((o) => o.id);
+    dbPatch((s) => ({
+      orders: [...orders, ...s.orders],
+      ...(payment ? { payments: [payment, ...s.payments] } : {}),
+      ...(c.pay === 'cod'
+        ? {
+            lastSuccess: {
+              title: 'Pesanan dibuat',
+              text: 'Bayar tunai ke kurir saat paket tiba. Penjual sudah diberi tahu dan mulai mengemas pesananmu.',
+              orderIds: ids,
+            },
+          }
+        : {}),
+    }));
+    await cartService.clear();
+    void hydrateFromServer(true);
+    return { orders, payment };
   },
 };

@@ -51,11 +51,18 @@ export function OpenShopStepper({ me }: { me: Account }) {
     }
     setErrors({});
     setLoading(true);
-    const shop = await shopService.openShop(me.id, form);
-    setLoading(false);
-    setDoneName(shop.name);
-    toTop();
-    toast('Toko dibuka. Pengajuan verifikasi dikirim ke admin (simulasi)');
+    try {
+      const shop = await shopService.openShop(me.id, form);
+      setDoneName(shop.name);
+      toTop();
+      toast('Toko dibuka. Pengajuan verifikasi dikirim ke admin (simulasi)');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal membuka toko';
+      setErrors({ name: msg });
+      toast(msg, { kind: 'info' });
+    } finally {
+      setLoading(false);
+    }
   }
 
   if (hasShop && !doneName && !loading) return null;

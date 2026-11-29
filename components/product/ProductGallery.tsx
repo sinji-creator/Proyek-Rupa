@@ -15,7 +15,7 @@ export function ProductGallery({ p }: { p: Product }) {
     <div>
       <div className="pd-main">
         {main ? (
-          <Image className="cover" src={main} alt={productAlt(p) + (gi > 0 ? ' — detail' : '')} fill priority sizes="(max-width: 900px) 100vw, 50vw" />
+          <Image className="cover" src={main} alt={productAlt(p) + (gi > 0 ? ' — detail' : '')} fill priority sizes="(max-width: 900px) 100vw, 50vw" referrerPolicy="no-referrer" />
         ) : (
           <Placeholder kind={p.ph} />
         )}
@@ -23,8 +23,8 @@ export function ProductGallery({ p }: { p: Product }) {
       {gal.length > 1 ? (
         <div className="pd-thumbs" role="group" aria-label="Pilih foto">
           {gal.map((src, i) => (
-            <button key={src} type="button" className={cx('thumb', gi === i && 'is-on')} onClick={() => setGi(i)} aria-pressed={gi === i} aria-label={'Foto ' + (i + 1) + ' dari ' + gal.length}>
-              <Image className="cover" src={src} alt="" width={76} height={88} />
+            <button key={src + i} type="button" className={cx('thumb', gi === i && 'is-on')} onClick={() => setGi(i)} aria-pressed={gi === i} aria-label={'Foto ' + (i + 1) + ' dari ' + gal.length}>
+              <Image className="cover" src={src} alt="" width={76} height={88} referrerPolicy="no-referrer" />
             </button>
           ))}
         </div>
