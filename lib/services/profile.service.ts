@@ -5,6 +5,7 @@
  */
 import { useEffect } from 'react';
 import { useDb, dbPatch } from '@/lib/store/db';
+import { authHeaders } from '@/lib/store/session';
 import { delay } from './util';
 import type { BuyerProfile } from '@/types/user';
 import type { ThreadMessage } from '@/types/social';
@@ -30,7 +31,7 @@ export const profileService = {
     patchProfile(() => p);
     await fetch('/api/profile', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify(p),
     }).catch(() => {});
   },
@@ -41,7 +42,7 @@ export const profileService = {
     try {
       const res = await fetch('/api/profile/addresses', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ label, text }),
       });
       const data = await res.json();
@@ -59,21 +60,21 @@ export const profileService = {
     patchProfile((p) => ({ addresses: p.addresses.map((a) => ({ ...a, main: a.id === id })) }));
     await fetch('/api/profile/addresses', {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ addressId: id }),
     }).catch(() => {});
   },
 
   async removeAddress(id: string): Promise<void> {
     patchProfile((p) => ({ addresses: p.addresses.filter((a) => a.id !== id) }));
-    await fetch(`/api/profile/addresses?id=${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => {});
+    await fetch(`/api/profile/addresses?id=${encodeURIComponent(id)}`, { method: 'DELETE', headers: authHeaders() }).catch(() => {});
   },
 
   async setNotif(k: keyof BuyerProfile['notif'], v: boolean): Promise<void> {
     patchProfile((p) => ({ notif: { ...p.notif, [k]: v } }));
     await fetch('/api/profile', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ notif: { [k]: v } }),
     }).catch(() => {});
   },
@@ -82,7 +83,7 @@ export const profileService = {
     patchProfile((p) => ({ privacy: { ...p.privacy, [k]: v } }));
     await fetch('/api/profile', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ privacy: { [k]: v } }),
     }).catch(() => {});
   },
@@ -101,7 +102,7 @@ export const messageService = {
     dbPatch((s) => ({ threads: { ...s.threads, [key]: [...(s.threads[key] || DEFAULT_THREAD), { from: 'me', text: t, time: 'Baru saja' }] } }));
     await fetch('/api/messages', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ threadKey: key, text: t, from: 'me' }),
     }).catch(() => {});
 
@@ -110,7 +111,7 @@ export const messageService = {
     dbPatch((s) => ({ threads: { ...s.threads, [key]: [...(s.threads[key] || []), { from: 'them', text: replyText, time: 'Baru saja' }] } }));
     await fetch('/api/messages', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ threadKey: key, text: replyText, from: 'them' }),
     }).catch(() => {});
   },
@@ -120,7 +121,7 @@ export function useThread(key: string): ThreadMessage[] {
   const t = useDb((s) => s.threads[key]);
   useEffect(() => {
     if (!key) return;
-    fetch(`/api/messages?threadKey=${encodeURIComponent(key)}`)
+    fetch(`/api/messages?threadKey=${encodeURIComponent(key)}`, { headers: authHeaders() })
       .then((r) => r.json())
       .then((d) => {
         if (d?.ok && Array.isArray(d.messages) && d.messages.length > 0) {

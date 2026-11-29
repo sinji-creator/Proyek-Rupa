@@ -7,6 +7,7 @@ import { useMemo } from 'react';
 import { CATEGORIES, CONDITIONS, MATERIALS } from '@/lib/data';
 import { HOME } from '@/lib/data/home';
 import { useDb, dbPatch, db } from '@/lib/store/db';
+import { authHeaders } from '@/lib/store/session';
 import type { CategoryKey, ConditionKey, Listing, ListingStatus, MaterialKey, PriceFilter, Product, ProductFilter, Review, Seller, SortKey } from '@/types/product';
 
 export const emptyFilter = (): ProductFilter => ({ q: '', cat: '', mats: [], price: '', conds: [], city: '', r47: false, avail: false, sort: 'rel', seller: '' });
@@ -127,7 +128,7 @@ export const productService = {
   async create(dto: CreateListingDto): Promise<Listing> {
     const res = await fetch('/api/products', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify(dto),
     });
     const data = await res.json();
@@ -144,7 +145,7 @@ export const productService = {
   async update(id: string, dto: Partial<Listing>): Promise<void> {
     const res = await fetch(`/api/seller/listings/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify(dto),
     });
     const data = await res.json();

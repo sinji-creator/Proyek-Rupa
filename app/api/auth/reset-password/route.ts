@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
     }
 
     const res = NextResponse.json({ ok: true, message: 'Kata sandi berhasil diatur ulang.' });
-    clearSessionCookies(res);
+    clearSessionCookies(res, req);
     return res;
   } catch (error) {
     console.error('Reset password error:', error);

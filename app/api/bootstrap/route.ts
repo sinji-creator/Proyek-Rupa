@@ -13,7 +13,7 @@ import {
   mapSellerOrder,
   mapSellerReview,
 } from '@/lib/backend-mappers';
-import { getSessionUser } from '@/lib/server-auth';
+import { getSessionUser, setSessionCookies, SIG_COOKIE } from '@/lib/server-auth';
 import type { Review } from '@/types/product';
 import type { ThreadMessage } from '@/types/social';
 
@@ -119,7 +119,7 @@ export async function GET(req: NextRequest) {
       adminAccounts = allUsers.map(mapAccount);
     }
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       ok: true,
       account,
       profile,
@@ -162,6 +162,12 @@ export async function GET(req: NextRequest) {
           }
         : {}),
     });
+
+    if (user && !req.cookies.get(SIG_COOKIE)?.value) {
+      setSessionCookies(res, user.id, user.role, req);
+    }
+
+    return res;
   } catch (error) {
     console.error('Bootstrap error:', error);
     return NextResponse.json({ ok: false, error: 'Gagal memuat data aplikasi' }, { status: 500 });

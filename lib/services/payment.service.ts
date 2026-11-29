@@ -6,6 +6,7 @@ import { useEffect } from 'react';
 import { PAY_GUIDES, VA_PREFIX } from '@/lib/data';
 import { useDb, db, dbPatch } from '@/lib/store/db';
 import { hydrateFromServer } from '@/lib/store/bootstrap';
+import { authHeaders } from '@/lib/store/session';
 import { rp } from '@/lib/format';
 import { orderTotal } from './order.service';
 import type { Payment } from '@/types/payment';
@@ -127,6 +128,23 @@ export const paymentService = {
     return { paid: false, msg: 'Pembayaran belum kami terima. Kalau sudah membayar, tunggu 1–2 menit lalu cek lagi.' };
   },
 
+  async loadById(id: string): Promise<Payment | null> {
+    try {
+      const res = await fetch(`/api/payments/${encodeURIComponent(id)}`, {
+        headers: authHeaders(),
+      });
+      const data = await res.json();
+      if (res.ok && data?.ok && data.payment) {
+        const pay: Payment = data.payment;
+        dbPatch((s) => ({ payments: [pay, ...s.payments.filter((x) => x.id !== id)] }));
+        return pay;
+      }
+    } catch {
+      /* fallback null */
+    }
+    return null;
+  },
+
   async expireOverdue(): Promise<void> {
     const now = Date.now();
     for (const p of db().payments) if (p.status === 'pending' && now >= p.deadline) await paymentService.expire(p.id);
@@ -137,14 +155,7 @@ export function usePayment(id: string | null | undefined) {
   const found = useDb((s) => (id ? s.payments.find((p) => p.id === id) : undefined));
   useEffect(() => {
     if (!id || found) return;
-    fetch(`/api/payments/${encodeURIComponent(id)}`)
-      .then((r) => r.json())
-      .then((d) => {
-        if (d?.ok && d.payment) {
-          dbPatch((s) => ({ payments: [d.payment, ...s.payments.filter((x) => x.id !== id)] }));
-        }
-      })
-      .catch(() => {});
+    void paymentService.loadById(id);
   }, [id, found]);
   return found;
 }

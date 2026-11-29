@@ -3,12 +3,12 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/prisma';
 import { ensureSeeded } from '@/lib/prisma-seed';
 import { mapAccount, mapBuyerProfile } from '@/lib/backend-mappers';
-import { setSessionCookies } from '@/lib/server-auth';
+import { createSessionToken, setSessionCookies } from '@/lib/server-auth';
 
 export async function POST(req: NextRequest) {
   try {
     await ensureSeeded(prisma);
-    const body = await req.json();
+    const body = await req.json().catch(() => null);
     const email = typeof body?.email === 'string' ? body.email.toLowerCase().trim() : '';
     const password = typeof body?.password === 'string' ? body.password : '';
 
@@ -42,8 +42,9 @@ export async function POST(req: NextRequest) {
 
     const account = mapAccount(user);
     const profile = mapBuyerProfile(user, user.buyerProfile);
-    const res = NextResponse.json({ ok: true, account, profile });
-    setSessionCookies(res, user.id, user.role);
+    const sessionToken = createSessionToken(user.id, user.role);
+    const res = NextResponse.json({ ok: true, account, profile, sessionToken });
+    setSessionCookies(res, user.id, user.role, req);
     return res;
   } catch (error) {
     console.error('Login error:', error);

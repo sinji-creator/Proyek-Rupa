@@ -6,6 +6,7 @@ import { useMemo } from 'react';
 import { useCart } from '@/lib/store/cart';
 import { useWishlist } from '@/lib/store/wishlist';
 import { useDb } from '@/lib/store/db';
+import { authHeaders } from '@/lib/store/session';
 import { toast } from '@/lib/store/toast';
 import { currentUser } from './auth.service';
 import { getProduct, getSeller } from './product.service';
@@ -56,7 +57,7 @@ export const cartService = {
     if (currentUser()) {
       fetch('/api/cart', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ productId, qty }),
       })
         .then((r) => r.json())
@@ -79,7 +80,7 @@ export const cartService = {
     if (currentUser()) {
       fetch('/api/cart', {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ productId, qty: q }),
       }).catch(() => {});
     }
@@ -89,7 +90,7 @@ export const cartService = {
     const prev = items();
     setItems(prev.filter((c) => c.id !== productId));
     if (currentUser()) {
-      fetch(`/api/cart?productId=${encodeURIComponent(productId)}`, { method: 'DELETE' }).catch(() => {});
+      fetch(`/api/cart?productId=${encodeURIComponent(productId)}`, { method: 'DELETE', headers: authHeaders() }).catch(() => {});
     }
     toast('Produk dihapus dari keranjang', {
       kind: 'info',
@@ -99,7 +100,7 @@ export const cartService = {
         if (currentUser()) {
           fetch('/api/cart', {
             method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...authHeaders() },
             body: JSON.stringify({ items: prev }),
           }).catch(() => {});
         }
@@ -110,7 +111,7 @@ export const cartService = {
   async clear(): Promise<void> {
     setItems([]);
     if (currentUser()) {
-      fetch('/api/cart', { method: 'DELETE' }).catch(() => {});
+      fetch('/api/cart', { method: 'DELETE', headers: authHeaders() }).catch(() => {});
     }
   },
 
@@ -148,7 +149,7 @@ export const wishlistService = {
 
     fetch('/api/wishlist', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ productId, mode: on ? 'remove' : 'add' }),
     })
       .then((r) => r.json())
@@ -163,7 +164,7 @@ export const wishlistService = {
           setIds([productId, ...useWishlist.getState().ids.filter((x) => x !== productId)]);
           fetch('/api/wishlist', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...authHeaders() },
             body: JSON.stringify({ productId, mode: 'add' }),
           }).catch(() => {});
         },

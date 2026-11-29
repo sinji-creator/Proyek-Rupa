@@ -91,7 +91,7 @@ export async function syncUserData(userId: string): Promise<void> {
       const od = await ordRes.json();
       if (od.ok) {
         dbPatch((s) => {
-          const existingIds = new Set((od.payments || []).map((p: any) => p.id));
+          const existingIds = new Set((od.payments || []).map((p: { id: string }) => p.id));
           const mergedPayments = [
             ...(od.payments || []),
             ...s.payments.filter((p) => !existingIds.has(p.id)),

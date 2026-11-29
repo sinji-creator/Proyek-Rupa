@@ -5,7 +5,7 @@
 import { z } from 'zod';
 
 export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-export const PHONE_RE = /^(\+62|62|0)8[0-9\s-]{8,14}$/;
+export const PHONE_RE = /^(\+62|62|0)\s*8[0-9\s-]{7,15}$/;
 
 /** Aturan kata sandi + meter kekuatan 4 segmen. */
 export function pwRules(pw: string) {

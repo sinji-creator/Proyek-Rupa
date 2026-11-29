@@ -3,7 +3,7 @@ import { dbPatch } from './db';
 import { useCart } from './cart';
 import { useWishlist } from './wishlist';
 import { useSortir } from './sortir';
-import { useSession } from './session';
+import { useSession, authHeaders } from './session';
 import type { Account, BuyerProfile } from '@/types/user';
 import type { Listing, Product, Review, Seller } from '@/types/product';
 import type { Order, SellerOrder, SellerReview } from '@/types/order';
@@ -38,7 +38,10 @@ export async function hydrateFromServer(force = false): Promise<void> {
 
   const task = (async () => {
     try {
-      const res = await fetch('/api/bootstrap', { cache: 'no-store' });
+      const res = await fetch('/api/bootstrap', {
+        cache: 'no-store',
+        headers: authHeaders(),
+      });
       if (!res.ok) return;
       const data = (await res.json()) as BootstrapResponse;
       if (!data.ok) return;

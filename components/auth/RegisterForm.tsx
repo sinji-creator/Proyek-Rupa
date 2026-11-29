@@ -45,20 +45,25 @@ export function RegisterForm() {
     }
     setErrors({});
     setLoading(true);
-    const res = await authService.register({ name: v.name, email: v.email, phone: v.phone, pass: v.pass });
-    setLoading(false);
-    if (!res.ok) {
-      setErrors({ [res.field]: res.error });
-      focusId('rg-' + res.field);
-      return;
+    try {
+      const res = await authService.register({ name: v.name, email: v.email, phone: v.phone, pass: v.pass });
+      if (!res.ok) {
+        setErrors({ [res.field]: res.error });
+        focusId('rg-' + res.field);
+        return;
+      }
+      setStep(2);
+      setOtp('');
+      setOtpErr('');
+      setTries(0);
+      setSent((n) => n + 1);
+      focusId('rg-otp');
+      toast('Kode verifikasi dikirim ke ' + maskEmail(v.email.trim()) + ' (simulasi)', { kind: 'info' });
+    } catch {
+      toast('Tidak dapat terhubung ke server. Coba lagi sebentar.', { kind: 'warn' });
+    } finally {
+      setLoading(false);
     }
-    setStep(2);
-    setOtp('');
-    setOtpErr('');
-    setTries(0);
-    setSent((n) => n + 1);
-    focusId('rg-otp');
-    toast('Kode verifikasi dikirim ke ' + maskEmail(v.email.trim()) + ' (simulasi)', { kind: 'info' });
   }
 
   async function verify(e: FormEvent) {

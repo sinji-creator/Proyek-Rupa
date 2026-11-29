@@ -5,6 +5,7 @@
 import { BANKS, CITIES, JAWA, WALLETS } from '@/lib/data';
 import { dbPatch } from '@/lib/store/db';
 import { hydrateFromServer } from '@/lib/store/bootstrap';
+import { authHeaders } from '@/lib/store/session';
 import { addressSchema, fieldErrors } from '@/lib/validation';
 import { toast } from '@/lib/store/toast';
 import { cartService, type CartGroup } from './cart.service';
@@ -66,7 +67,7 @@ export const checkoutService = {
 
     const res = await fetch('/api/orders', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ groups: formattedGroups, checkoutForm: c }),
     });
     const data = await res.json();

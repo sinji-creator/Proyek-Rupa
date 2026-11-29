@@ -28,10 +28,19 @@ export { maskEmail };
 
 export type LoginResult = { ok: true; account: Account } | { ok: false; error: string; attempts: number; locked?: boolean };
 
-function syncProfile(acc: Account, profile?: BuyerProfile | null) {
+function syncProfile(acc: Account, profile?: BuyerProfile | null, resetUserSlices = false) {
   dbPatch((s) => ({
     accounts: [acc, ...s.accounts.filter((a) => a.id !== acc.id)],
     profile: profile || { ...s.profile, name: acc.name, email: acc.email, phone: acc.phone || '' },
+    ...(resetUserSlices
+      ? {
+          orders: [],
+          payments: [],
+          listings: [],
+          sellerOrders: [],
+          sellerReviews: [],
+        }
+      : {}),
   }));
 }
 
@@ -48,7 +57,7 @@ export const authService = {
       const data = await res.json();
       if (res.ok && data.ok) {
         const acc: Account = data.account;
-        useSession.getState().setUser(acc.id, acc.role);
+        useSession.getState().setUser(acc.id, acc.role, data.sessionToken || null);
         syncProfile(acc, data.profile);
         await hydrateFromServer(true);
         return { ok: true, account: acc };
@@ -95,16 +104,30 @@ export const authService = {
 
   async register(dto: { name: string; email: string; phone: string; pass: string }): Promise<{ ok: true } | { ok: false; field: 'email'; error: string }> {
     if (findByEmail(dto.email)) return { ok: false, field: 'email', error: EMAIL_TAKEN_MSG };
-    await delay(500);
+    try {
+      const res = await fetch('/api/auth/check-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: dto.email }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.status === 400 && data?.error) {
+        return { ok: false, field: 'email', error: data.error };
+      }
+      if (res.ok && data?.ok && data.available === false) {
+        return { ok: false, field: 'email', error: EMAIL_TAKEN_MSG };
+      }
+    } catch {
+      // Fallback: continue to OTP and let /api/auth/register perform authoritative check
+    }
     return { ok: true };
   },
 
-  checkOtp(code: string, tries: number, emailMustExist?: string): { ok: true } | { ok: false; error: string; tries: number } {
+  checkOtp(code: string, tries: number, _emailMustExist?: string): { ok: true } | { ok: false; error: string; tries: number } {
     const c = String(code).replace(/\D/g, '');
     if (tries >= 5) return { ok: false, error: OTP_TOO_MANY, tries };
     if (c.length !== 6) return { ok: false, error: 'Kode terdiri dari 6 angka.', tries };
-    const exists = emailMustExist === undefined || !!findByEmail(emailMustExist);
-    if (c !== OTP_DEMO || !exists) {
+    if (c !== OTP_DEMO) {
       const n = tries + 1;
       return { ok: false, tries: n, error: n >= 5 ? OTP_TOO_MANY : 'Kode salah atau sudah kedaluwarsa. Sisa percobaan: ' + (5 - n) + '.' };
     }
@@ -122,14 +145,17 @@ export const authService = {
         password: dto.pass,
       }),
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
       throw new Error(data.error || 'Gagal mendaftar');
     }
     const acc: Account = data.account;
     memPasswords.set(acc.id, dto.pass);
-    useSession.getState().setUser(acc.id, acc.role);
-    syncProfile(acc, data.profile);
+    useSession.getState().setUser(acc.id, acc.role, data.sessionToken || null);
+    useCart.getState().setItems([]);
+    useWishlist.getState().setIds([]);
+    useSortir.getState().setSaved([]);
+    syncProfile(acc, data.profile, true);
     await hydrateFromServer(true);
     return acc;
   },

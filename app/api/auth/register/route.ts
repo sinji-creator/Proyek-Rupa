@@ -3,25 +3,48 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/prisma';
 import { ensureSeeded } from '@/lib/prisma-seed';
 import { mapAccount, mapBuyerProfile } from '@/lib/backend-mappers';
-import { setSessionCookies } from '@/lib/server-auth';
+import { createSessionToken, setSessionCookies } from '@/lib/server-auth';
+import { EMAIL_RE, pwRules } from '@/lib/validation';
+
+function formatJoinedMonth(): string {
+  try {
+    const label = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric' }).format(new Date());
+    return label.charAt(0).toUpperCase() + label.slice(1);
+  } catch {
+    return 'November 2026';
+  }
+}
 
 export async function POST(req: NextRequest) {
   try {
     await ensureSeeded(prisma);
-    const body = await req.json();
-    const name = typeof body?.name === 'string' ? body.name.trim() : '';
-    const email = typeof body?.email === 'string' ? body.email.toLowerCase().trim() : '';
-    const phone = typeof body?.phone === 'string' ? body.phone.trim() : '';
-    const password = typeof body?.password === 'string' ? body.password : '';
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ ok: false, error: 'Permintaan pendaftaran tidak valid.' }, { status: 400 });
+    }
 
-    if (!name || !email || password.length < 8) {
-      return NextResponse.json({ ok: false, error: 'Data registrasi tidak lengkap.' }, { status: 400 });
+    const name = typeof body.name === 'string' ? body.name.trim() : '';
+    const email = typeof body.email === 'string' ? body.email.toLowerCase().trim() : '';
+    const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+
+    if (name.length < 3) {
+      return NextResponse.json({ ok: false, field: 'name', error: 'Tulis nama lengkap, minimal 3 huruf.' }, { status: 400 });
+    }
+    if (!EMAIL_RE.test(email)) {
+      return NextResponse.json({ ok: false, field: 'email', error: 'Format email belum benar, contoh: nama@email.com.' }, { status: 400 });
+    }
+    if (!pwRules(password).ok) {
+      return NextResponse.json(
+        { ok: false, field: 'pass', error: 'Kata sandi minimal 8 karakter dan mengandung huruf serta angka.' },
+        { status: 400 },
+      );
     }
 
     const existing = await prisma.user.findUnique({ where: { email } });
     if (existing) {
       return NextResponse.json(
-        { ok: false, error: 'Email ini sudah terdaftar. Masuk, atau atur ulang kata sandi jika lupa.' },
+        { ok: false, field: 'email', error: 'Email ini sudah terdaftar. Masuk, atau atur ulang kata sandi jika lupa.' },
         { status: 409 },
       );
     }
@@ -35,7 +58,7 @@ export async function POST(req: NextRequest) {
         password: hashedPassword,
         role: 'user',
         status: 'aktif',
-        joined: 'Oktober 2026',
+        joined: formatJoinedMonth(),
         buyerProfile: {
           create: {
             city: 'Bandung',
@@ -62,10 +85,18 @@ export async function POST(req: NextRequest) {
 
     const account = mapAccount(user);
     const profile = mapBuyerProfile(user, user.buyerProfile);
-    const res = NextResponse.json({ ok: true, account, profile });
-    setSessionCookies(res, user.id, user.role);
+    const sessionToken = createSessionToken(user.id, user.role);
+    const res = NextResponse.json({ ok: true, account, profile, sessionToken });
+    setSessionCookies(res, user.id, user.role, req);
     return res;
-  } catch (error) {
+  } catch (error: unknown) {
+    const code = typeof error === 'object' && error && 'code' in error ? String((error as { code?: unknown }).code) : '';
+    if (code === 'P2002') {
+      return NextResponse.json(
+        { ok: false, field: 'email', error: 'Email ini sudah terdaftar. Masuk, atau atur ulang kata sandi jika lupa.' },
+        { status: 409 },
+      );
+    }
     console.error('Register error:', error);
     return NextResponse.json({ ok: false, error: 'Terjadi kesalahan pada server.' }, { status: 500 });
   }

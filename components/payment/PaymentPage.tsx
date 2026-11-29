@@ -28,17 +28,14 @@ export function PaymentPage({ id }: { id: string }) {
 function PaymentView({ id }: { id: string }) {
   const p = usePayment(id);
   const [leaving, setLeaving] = useState(false);
-  const [loading, setLoading] = useState(!p);
+  const [loadedId, setLoadedId] = useState<string | null>(null);
+  const loading = !p && loadedId !== id;
 
   useEffect(() => {
-    if (p) {
-      setLoading(false);
-      return;
-    }
+    if (p) return;
     let active = true;
-    setLoading(true);
     void paymentService.loadById(id).finally(() => {
-      if (active) setLoading(false);
+      if (active) setLoadedId(id);
     });
     return () => { active = false; };
   }, [id, p]);

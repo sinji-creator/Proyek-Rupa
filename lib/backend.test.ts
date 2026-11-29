@@ -11,7 +11,8 @@ import {
   mapSellerOrder,
   safeJsonParse,
 } from './backend-mappers';
-import { signSession, verifySessionSignature } from './server-auth';
+import { createSessionToken, isHttpsRequest, setSessionCookies, signSession, verifySessionSignature } from './server-auth';
+import { NextRequest, NextResponse } from 'next/server';
 
 test('safeJsonParse returns parsed value or fallback on invalid JSON', () => {
   assert.deepEqual(safeJsonParse<string[]>('["denim","kain"]', []), ['denim', 'kain']);
@@ -216,4 +217,29 @@ test('signSession and verifySessionSignature reject tampered userId, role, or si
   assert.equal(verifySessionSignature('dinda', 'admin', sig), false);
   assert.equal(verifySessionSignature('raka', 'user', sig), false);
   assert.equal(verifySessionSignature('dinda', 'user', 'deadbeef'), false);
+});
+
+test('createSessionToken and setSessionCookies adapt SameSite/Secure for HTTPS iframe vs HTTP localhost', () => {
+  const token = createSessionToken('u123', 'user');
+  const [uid, role, sig] = token.split('.');
+  assert.equal(uid, 'u123');
+  assert.equal(role, 'user');
+  assert.equal(verifySessionSignature(uid, role, sig), true);
+
+  const httpsReq = new NextRequest('https://ais-dev-example.run.app/api/auth/register', {
+    headers: { 'x-forwarded-proto': 'https' },
+  });
+  assert.equal(isHttpsRequest(httpsReq), true);
+  const httpsRes = NextResponse.json({ ok: true });
+  setSessionCookies(httpsRes, 'u123', 'user', httpsReq);
+  const httpsSetCookie = httpsRes.headers.get('set-cookie') || '';
+  assert.match(httpsSetCookie, /SameSite=none/i);
+  assert.match(httpsSetCookie, /Secure/i);
+
+  const httpReq = new NextRequest('http://localhost:3000/api/auth/register');
+  assert.equal(isHttpsRequest(httpReq), false);
+  const httpRes = NextResponse.json({ ok: true });
+  setSessionCookies(httpRes, 'u123', 'user', httpReq);
+  const httpSetCookie = httpRes.headers.get('set-cookie') || '';
+  assert.match(httpSetCookie, /SameSite=lax/i);
 });

@@ -5,6 +5,7 @@
 import { CITIES, SHOP_BANKS } from '@/lib/data';
 import { db, dbPatch } from '@/lib/store/db';
 import { hydrateFromServer } from '@/lib/store/bootstrap';
+import { authHeaders } from '@/lib/store/session';
 import { bankSchema, fieldErrors, shopInfoSchema } from '@/lib/validation';
 import { toast } from '@/lib/store/toast';
 import type { Account, SellerProfile } from '@/types/user';
@@ -40,7 +41,7 @@ export const shopService = {
   async openShop(userId: string, f: ShopForm): Promise<SellerProfile> {
     const res = await fetch('/api/shop', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify(f),
     });
     const data = await res.json();
