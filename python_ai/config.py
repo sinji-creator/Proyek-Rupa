@@ -1,5 +1,6 @@
 """Konfigurasi RUPA AI + Definisi Phase 1 CRISP-DM (Business Understanding)."""
 import os
+import re
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -37,8 +38,14 @@ class Settings:
     def _collect_keys(prefix: str) -> list[str]:
         seen: set[str] = set()
         out: list[str] = []
-        raw_sources = [os.getenv(f"{prefix}_API_KEYS", ""), os.getenv(f"{prefix}_API_KEY", "")]
-        raw_sources.extend(os.getenv(f"{prefix}_API_KEY_{i}", "") for i in range(1, 21))
+        norm = prefix.strip().upper()
+        raw_sources = [os.getenv(f"{norm}_API_KEYS", ""), os.getenv(f"{norm}_API_KEY", "")]
+        pattern = re.compile(rf"^{re.escape(norm)}_API_KEY_(\d+)$")
+        numbered = sorted(
+            ((int(m.group(1)), name) for name in os.environ if (m := pattern.match(name))),
+            key=lambda item: item[0],
+        )
+        raw_sources.extend(os.getenv(name, "") for _, name in numbered)
         for raw in raw_sources:
             for part in raw.replace(",", " ").replace(";", " ").split():
                 k = part.strip()

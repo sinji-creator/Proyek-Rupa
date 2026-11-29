@@ -1,4 +1,5 @@
 import 'server-only';
+import { isAuthErrorMessage, type KeyPoolStatus } from '@/lib/ai/key-rotation';
 import { gemini, GeminiClientError, getGeminiKeys } from './gemini';
 import { groq, GroqError, getGroqKeys, type ChatOptions, type GroqMessage } from './groq';
 
@@ -51,9 +52,20 @@ function resolveGroqFirstOrder(): ProviderName[] {
   return prioritizeHealthyProviders(base);
 }
 
+export function getTextRouterKeyStatus(): { groq: KeyPoolStatus; gemini: KeyPoolStatus } {
+  return {
+    groq: groq.getPoolStatus(),
+    gemini: gemini.getPoolStatus(),
+  };
+}
+
 export function isRotatedAuthError(err: unknown): boolean {
-  if (err instanceof GroqError) return err.status === 401 || err.status === 403;
-  if (err instanceof GeminiClientError) return err.status === 401 || err.status === 403;
+  if (err instanceof GroqError) {
+    return err.status === 401 || err.status === 403 || isAuthErrorMessage(err.detail);
+  }
+  if (err instanceof GeminiClientError) {
+    return err.status === 401 || err.status === 403 || isAuthErrorMessage(err.detail);
+  }
   return false;
 }
 

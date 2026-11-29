@@ -18,16 +18,48 @@ export interface KeyAttemptOutcome {
   reason?: string;
 }
 
+export interface KeyPoolEntryStatus {
+  maskedKey: string;
+  coolingDown: boolean;
+  reason: string | null;
+  remainingMs: number;
+}
+
+export interface KeyPoolStatus {
+  total: number;
+  healthy: number;
+  cooling: number;
+  entries: KeyPoolEntryStatus[];
+}
+
+/** Samarkan API key agar aman jika ditampilkan dalam diagnostik atau status pool. */
+export function maskApiKey(key: string): string {
+  const trimmed = key.trim();
+  if (!trimmed) return '***';
+  if (trimmed.length <= 8) return `${trimmed.slice(0, 2)}***`;
+  return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`;
+}
+
+/** Hapus potongan rahasia (API key / Bearer token) dari pesan galat sebelum disimpan atau dicatat. */
+export function redactSecrets(text: string): string {
+  return text
+    .replace(/\b(Bearer)\s+[A-Za-z0-9._-]{8,}\b/gi, '$1 [redacted]')
+    .replace(/\b(gsk_|AIza|sk-)[A-Za-z0-9_-]{6,}\b/g, '[redacted]');
+}
+
 /**
  * Ekstrak daftar API key unik dari variabel lingkungan:
  *  - `<PREFIX>_API_KEYS` (dipisah koma, titik koma, spasi, atau baris baru)
  *  - `<PREFIX>_API_KEY` (satu key atau dipisah koma/baris baru)
- *  - `<PREFIX>_API_KEY_1` s.d. `<PREFIX>_API_KEY_20`
+ *  - `<PREFIX>_API_KEY_1`, `<PREFIX>_API_KEY_2`, ... (diurutkan numerik, tanpa batas jumlah)
  */
 export function collectKeysFromEnv(
   env: Record<string, string | undefined>,
-  prefix: 'GROQ' | 'GEMINI',
+  prefix: 'GROQ' | 'GEMINI' | (string & {}),
 ): string[] {
+  const normalizedPrefix = prefix.trim().toUpperCase();
+  if (!normalizedPrefix) return [];
+
   const seen = new Set<string>();
   const keys: string[] = [];
 
@@ -42,10 +74,21 @@ export function collectKeysFromEnv(
     }
   };
 
-  pushRaw(env[`${prefix}_API_KEYS`]);
-  pushRaw(env[`${prefix}_API_KEY`]);
-  for (let i = 1; i <= 20; i++) {
-    pushRaw(env[`${prefix}_API_KEY_${i}`]);
+  pushRaw(env[`${normalizedPrefix}_API_KEYS`]);
+  pushRaw(env[`${normalizedPrefix}_API_KEY`]);
+
+  const escaped = normalizedPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const numberedPattern = new RegExp(`^${escaped}_API_KEY_(\\d+)$`);
+  const numberedKeys = Object.keys(env)
+    .map((name) => {
+      const match = numberedPattern.exec(name);
+      return match ? { name, index: Number(match[1]) } : null;
+    })
+    .filter((entry): entry is { name: string; index: number } => entry !== null)
+    .sort((a, b) => a.index - b.index);
+
+  for (const entry of numberedKeys) {
+    pushRaw(env[entry.name]);
   }
   return keys;
 }
@@ -56,7 +99,7 @@ export class RotatingKeyPool {
 
   constructor(private readonly defaultCooldownMs = 60_000) {}
 
-  /** Pilih key yang aktif dalam urutan round-robin: key sehat didahulukan, lalu key cooldown paling cepat pulih. */
+  /** Pilih key yang aktif dalam urutan round-robin: key sehat didahulukan, lalu key limit sementara, lalu key auth. */
   orderKeys(keys: readonly string[], now = Date.now()): string[] {
     if (keys.length <= 1) return [...keys];
 
@@ -69,19 +112,22 @@ export class RotatingKeyPool {
     }
 
     const healthy: string[] = [];
-    const cooling: { key: string; until: number }[] = [];
+    const cooling: { key: string; until: number; isAuth: boolean }[] = [];
 
     for (const key of rotated) {
       const cd = this.cooldowns.get(key);
       if (cd && cd.until > now) {
-        cooling.push({ key, until: cd.until });
+        cooling.push({ key, until: cd.until, isAuth: cd.reason.startsWith('auth_') });
       } else {
         if (cd && cd.until <= now) this.cooldowns.delete(key);
         healthy.push(key);
       }
     }
 
-    cooling.sort((a, b) => a.until - b.until);
+    cooling.sort((a, b) => {
+      if (a.isAuth !== b.isAuth) return a.isAuth ? 1 : -1;
+      return a.until - b.until;
+    });
     return [...healthy, ...cooling.map((c) => c.key)];
   }
 
@@ -117,6 +163,25 @@ export class RotatingKeyPool {
     return keys.filter((k) => this.isCoolingDown(k, now)).length;
   }
 
+  getStatus(keys: readonly string[], now = Date.now()): KeyPoolStatus {
+    const entries: KeyPoolEntryStatus[] = keys.map((key) => {
+      const cd = this.getCooldownInfo(key, now);
+      return {
+        maskedKey: maskApiKey(key),
+        coolingDown: Boolean(cd),
+        reason: cd?.reason ?? null,
+        remainingMs: cd ? Math.max(0, cd.until - now) : 0,
+      };
+    });
+    const cooling = entries.filter((e) => e.coolingDown).length;
+    return {
+      total: entries.length,
+      healthy: entries.length - cooling,
+      cooling,
+      entries,
+    };
+  }
+
   reset(): void {
     this.cursor = 0;
     this.cooldowns.clear();
@@ -135,12 +200,19 @@ const TOKEN_QUOTA_REGEX =
 const DAILY_QUOTA_REGEX =
   /tokens?\s+per\s+day|requests?\s+per\s+day|\btpd\b|\brpd\b|daily\s+limit|insufficient[_ -]?quota|credit\s+balance/i;
 
+const AUTH_ERROR_REGEX =
+  /\b(401|403)\b|invalid[_ -]?api[_ -]?key|api[_ -]?key[_ -]?(?:not[_ -]?valid|invalid|expired|revoked)|permission[_ -]?denied|unauthenticated|unauthorized|invalid[_ -]?authentication/i;
+
 export function isTokenOrQuotaMessage(message?: string): boolean {
   return Boolean(message && TOKEN_QUOTA_REGEX.test(message));
 }
 
 export function isDailyQuotaMessage(message?: string): boolean {
   return Boolean(message && DAILY_QUOTA_REGEX.test(message));
+}
+
+export function isAuthErrorMessage(message?: string): boolean {
+  return Boolean(message && AUTH_ERROR_REGEX.test(message));
 }
 
 /**
@@ -176,9 +248,10 @@ export function classifyHttpStatusForRotation(
 ): KeyErrorClassification {
   const quotaHit =
     status === 402 || status === 429 || status === 413 || isTokenOrQuotaMessage(errorMessage);
+  const authHit = status === 401 || status === 403 || isAuthErrorMessage(errorMessage);
 
-  if ((status === 401 || status === 403) && !quotaHit) {
-    return { rotate: true, cooldownMs: 300_000, reason: `auth_${status}` };
+  if (authHit && !quotaHit) {
+    return { rotate: true, cooldownMs: 300_000, reason: `auth_${status ?? 'error'}` };
   }
 
   if (quotaHit) {
@@ -236,4 +309,56 @@ export async function executeWithKeyRotation<T>(
   }
 
   throw lastError;
+}
+
+export interface EnvApiKeyRotatorOptions {
+  prefix: string;
+  defaultCooldownMs?: number;
+  env?: Record<string, string | undefined> | (() => Record<string, string | undefined>);
+}
+
+/** Utilitas lengkap untuk menarik API key dari env (`<PREFIX>_API_KEY_1`, `_2`, dll.) dan merotasinya otomatis saat 429/auth error. */
+export class EnvApiKeyRotator {
+  private readonly prefix: string;
+  private readonly pool: RotatingKeyPool;
+  private readonly readEnv: () => Record<string, string | undefined>;
+
+  constructor(options: EnvApiKeyRotatorOptions) {
+    this.prefix = options.prefix;
+    this.pool = new RotatingKeyPool(options.defaultCooldownMs ?? 60_000);
+    const envSource = options.env;
+    this.readEnv = typeof envSource === 'function' ? envSource : () => envSource ?? process.env;
+  }
+
+  getKeys(): string[] {
+    return collectKeysFromEnv(this.readEnv(), this.prefix);
+  }
+
+  hasKeys(): boolean {
+    return this.getKeys().length > 0;
+  }
+
+  hasHealthyKey(now = Date.now()): boolean {
+    const keys = this.getKeys();
+    return keys.length > 0 && this.pool.hasHealthyKey(keys, now);
+  }
+
+  getStatus(now = Date.now()): KeyPoolStatus {
+    return this.pool.getStatus(this.getKeys(), now);
+  }
+
+  async execute<T>(
+    fn: (key: string, attemptIndex: number) => Promise<T>,
+    classifyError: (err: unknown) => KeyErrorClassification = (err) => {
+      const e = err as { status?: number; statusCode?: number; retryAfterMs?: number; message?: string; detail?: string } | null;
+      return classifyHttpStatusForRotation(e?.status ?? e?.statusCode, e?.retryAfterMs, e?.detail ?? e?.message);
+    },
+    nowFn: () => number = () => Date.now(),
+  ): Promise<T> {
+    return executeWithKeyRotation(this.getKeys(), this.pool, fn, classifyError, nowFn);
+  }
+
+  reset(): void {
+    this.pool.reset();
+  }
 }

@@ -12,6 +12,7 @@ import {
   safeJsonParse,
 } from './backend-mappers';
 import { createSessionToken, isHttpsRequest, setSessionCookies, signSession, verifySessionSignature } from './server-auth';
+import { collectKeysFromEnv, EnvApiKeyRotator, redactSecrets } from './ai/key-rotation';
 import { NextRequest, NextResponse } from 'next/server';
 
 test('safeJsonParse returns parsed value or fallback on invalid JSON', () => {
@@ -242,4 +243,38 @@ test('createSessionToken and setSessionCookies adapt SameSite/Secure for HTTPS i
   setSessionCookies(httpRes, 'u123', 'user', httpReq);
   const httpSetCookie = httpRes.headers.get('set-cookie') || '';
   assert.match(httpSetCookie, /SameSite=lax/i);
+});
+
+test('EnvApiKeyRotator collects numbered env keys and switches on 429 and auth errors', async () => {
+  const keys = collectKeysFromEnv(
+    {
+      GROQ_API_KEY_1: 'gsk_key_one_11111111',
+      GROQ_API_KEY_2: 'gsk_key_two_22222222',
+      GROQ_API_KEY_3: 'gsk_key_three_333333',
+    },
+    'GROQ',
+  );
+  assert.deepEqual(keys, ['gsk_key_one_11111111', 'gsk_key_two_22222222', 'gsk_key_three_333333']);
+
+  const rotator = new EnvApiKeyRotator({
+    prefix: 'GROQ',
+    env: {
+      GROQ_API_KEY_1: 'gsk_key_one_11111111',
+      GROQ_API_KEY_2: 'gsk_key_two_22222222',
+      GROQ_API_KEY_3: 'gsk_key_three_333333',
+    },
+  });
+
+  const tried: string[] = [];
+  const res = await rotator.execute(async (key) => {
+    tried.push(key);
+    if (key === 'gsk_key_one_11111111') throw { status: 429, message: 'rate limit' };
+    if (key === 'gsk_key_two_22222222') throw { status: 403, message: 'forbidden' };
+    return 'ok';
+  });
+
+  assert.equal(res, 'ok');
+  assert.deepEqual(tried, ['gsk_key_one_11111111', 'gsk_key_two_22222222', 'gsk_key_three_333333']);
+  assert.equal(rotator.getStatus().cooling, 2);
+  assert.equal(redactSecrets('Bad key gsk_key_one_11111111'), 'Bad key [redacted]');
 });

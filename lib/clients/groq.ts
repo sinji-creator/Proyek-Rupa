@@ -4,9 +4,12 @@ import {
   classifyHttpStatusForRotation,
   collectKeysFromEnv,
   executeWithKeyRotation,
+  isAuthErrorMessage,
   isTokenOrQuotaMessage,
   parseRetryAfterFromText,
+  redactSecrets,
   RotatingKeyPool,
+  type KeyPoolStatus,
 } from '@/lib/ai/key-rotation';
 
 /**
@@ -39,6 +42,7 @@ export class GroqError extends Error {
     public readonly status?: number,
     public readonly retryAfterMs?: number,
     public readonly detail?: string,
+    public readonly skipCooldown = false,
   ) {
     super('groq_' + kind + (status ? '_' + status : ''));
     this.name = 'GroqError';
@@ -132,10 +136,7 @@ async function readSafeErrorInfo(res: Response): Promise<{ detail?: string; retr
   } catch {
     detail = rawText;
   }
-  const sanitized = detail
-    .replace(/\b(gsk_|AIza)[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
-    .slice(0, 240)
-    .trim();
+  const sanitized = redactSecrets(detail).slice(0, 240).trim();
   const retryMs = headerRetry ?? parseRetryAfterFromText(sanitized);
   return { detail: sanitized || undefined, retryMs };
 }
@@ -221,7 +222,14 @@ async function callSingleKeyWithModelFallback(
           throw lastError;
         }
       }
-      if (opts.json && e instanceof GroqError && e.kind === 'http' && e.status === 400 && !isTokenOrQuotaMessage(e.detail)) {
+      if (
+        opts.json &&
+        e instanceof GroqError &&
+        e.kind === 'http' &&
+        e.status === 400 &&
+        !isTokenOrQuotaMessage(e.detail) &&
+        !isAuthErrorMessage(e.detail)
+      ) {
         const remNoJson = keyDeadline - Date.now();
         if (remNoJson >= MIN_RETRY_BUDGET_MS) {
           try {
@@ -231,7 +239,12 @@ async function callSingleKeyWithModelFallback(
           }
         }
       }
-      if (isUnsupportedModelError(lastError) && !isQuotaOrTokenError(lastError) && i + 1 < models.length) {
+      if (
+        isUnsupportedModelError(lastError) &&
+        !isAuthErrorMessage(lastError.detail) &&
+        !isQuotaOrTokenError(lastError) &&
+        i + 1 < models.length
+      ) {
         continue;
       }
       if (hasBackupKeys && isQuotaOrTokenError(lastError)) {
@@ -262,6 +275,9 @@ export function getGroqKeys(): string[] {
 
 function classifyGroqError(err: unknown) {
   if (err instanceof GroqError) {
+    if (err.skipCooldown) {
+      return { rotate: false, cooldownMs: 0, reason: 'timeout_budget' };
+    }
     if (err.kind === 'http') return classifyHttpStatusForRotation(err.status, err.retryAfterMs, err.detail);
     if (err.kind === 'timeout' || err.kind === 'network') {
       return { rotate: true, cooldownMs: 15_000, reason: err.kind };
@@ -278,6 +294,14 @@ export const groq = {
   hasHealthyKey(): boolean {
     const keys = getGroqKeys();
     return keys.length > 0 && groqPool.hasHealthyKey(keys);
+  },
+
+  getPoolStatus(): KeyPoolStatus {
+    return groqPool.getStatus(getGroqKeys());
+  },
+
+  resetPool(): void {
+    groqPool.reset();
   },
 
   async chatWithMeta(messages: GroqMessage[], opts: ChatOptions = {}): Promise<{ text: string; provider: 'Groq'; model: string }> {
@@ -297,7 +321,7 @@ export const groq = {
       groqPool,
       async (key, idx) => {
         if (idx > 0 && deadline - Date.now() < MIN_RETRY_BUDGET_MS) {
-          throw new GroqError('timeout');
+          throw new GroqError('timeout', undefined, undefined, undefined, true);
         }
         return callSingleKeyWithModelFallback(key, messages, opts, models, deadline, perKeyCapMs, keys.length > 1);
       },
@@ -338,7 +362,7 @@ export const groq = {
       groqPool,
       async (key, idx) => {
         if (idx > 0 && deadline - Date.now() < MIN_RETRY_BUDGET_MS) {
-          throw new GroqError('timeout');
+          throw new GroqError('timeout', undefined, undefined, undefined, true);
         }
         return callSingleKeyWithModelFallback(
           key,

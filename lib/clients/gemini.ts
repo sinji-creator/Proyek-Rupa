@@ -4,9 +4,12 @@ import {
   classifyHttpStatusForRotation,
   collectKeysFromEnv,
   executeWithKeyRotation,
+  isAuthErrorMessage,
   isTokenOrQuotaMessage,
   parseRetryAfterFromText,
+  redactSecrets,
   RotatingKeyPool,
+  type KeyPoolStatus,
 } from '@/lib/ai/key-rotation';
 import type { ChatOptions, GroqMessage } from './groq';
 
@@ -65,16 +68,12 @@ function extractErrorInfo(err: unknown): { status?: number; retryAfterMs?: numbe
   visit(err, 0);
   if (typeof err === 'string') messages.push(err);
 
-  const combined = messages
-    .join(' | ')
-    .replace(/\b(gsk_|AIza)[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
-    .slice(0, 300)
-    .trim();
+  const combined = redactSecrets(messages.join(' | ')).slice(0, 300).trim();
 
   if (status === undefined) {
     if (isTokenOrQuotaMessage(combined)) status = 429;
     else if (/403|PERMISSION_DENIED/i.test(combined)) status = 403;
-    else if (/401|UNAUTHENTICATED|API_KEY_INVALID/i.test(combined)) status = 401;
+    else if (/401|UNAUTHENTICATED|API_KEY_INVALID/i.test(combined) || isAuthErrorMessage(combined)) status = 401;
   }
 
   return {
@@ -109,6 +108,14 @@ export const gemini = {
   hasHealthyKey(): boolean {
     const keys = getGeminiKeys();
     return keys.length > 0 && geminiPool.hasHealthyKey(keys);
+  },
+
+  getPoolStatus(): KeyPoolStatus {
+    return geminiPool.getStatus(getGeminiKeys());
+  },
+
+  resetPool(): void {
+    geminiPool.reset();
   },
 
   async chatWithMeta(messages: GroqMessage[], opts: ChatOptions = {}): Promise<{ text: string; provider: 'Gemini'; model: string }> {

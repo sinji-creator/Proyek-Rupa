@@ -6,6 +6,7 @@
  * jaringan sendiri dan bisa diuji dengan LLM palsu. Setiap kegagalan LLM jatuh ke mesin aturan.
  */
 import type { z } from 'zod';
+import { isAuthErrorMessage } from './key-rotation';
 import type { ChatOptions, GroqMessage } from '@/lib/clients/groq';
 import { MATERIALS } from '@/lib/data';
 import { r1, rp } from '@/lib/format';
@@ -66,15 +67,20 @@ const historyBlock = (history: HistoryItem[]) =>
   history.length ? '<riwayat>' + asData(history.map((h) => ({ peran: h.role === 'user' ? 'pengguna' : 'asisten', teks: h.text }))) + '</riwayat>\n' : '';
 
 /**
- * Key Groq ditolak (401/403) = salah konfigurasi. Tidak di-fallback diam-diam supaya terlihat
+ * Key provider ditolak (401/403/API_KEY_INVALID) = salah konfigurasi. Tidak di-fallback diam-diam supaya terlihat
  * sebagai pesan galat; galat lain (timeout, 429/5xx, JSON rusak) jatuh ke mesin aturan.
  */
 export const isAuthError = (e: unknown) =>
-  e instanceof Error && e.name === 'GroqError' && 'status' in e && (e.status === 401 || e.status === 403);
+  e instanceof Error &&
+  (e.name === 'GroqError' || e.name === 'GeminiClientError') &&
+  (('status' in e && (e.status === 401 || e.status === 403)) ||
+    ('detail' in e && typeof e.detail === 'string' && isAuthErrorMessage(e.detail)));
 
-/** GroqError → alasan singkat (jenis + status HTTP saja); galat lain tidak dicatat isinya. */
+/** GroqError / GeminiClientError → alasan singkat (jenis + status HTTP saja); galat lain tidak dicatat isinya. */
 export function groqReason(e: unknown): FailReason {
-  if (!(e instanceof Error) || e.name !== 'GroqError' || !('kind' in e)) return 'unexpected';
+  if (!(e instanceof Error) || (e.name !== 'GroqError' && e.name !== 'GeminiClientError') || !('kind' in e)) {
+    return 'unexpected';
+  }
   if (e.kind === 'http' && 'status' in e && typeof e.status === 'number') return `http_${e.status}`;
   return e.kind === 'timeout' || e.kind === 'network' || e.kind === 'format' || e.kind === 'config' ? e.kind : 'unexpected';
 }

@@ -2,24 +2,29 @@ import { expect, test } from '@playwright/test';
 import {
   classifyHttpStatusForRotation,
   collectKeysFromEnv,
+  EnvApiKeyRotator,
   executeWithKeyRotation,
+  maskApiKey,
   parseRetryAfterFromText,
+  redactSecrets,
   RotatingKeyPool,
 } from '@/lib/ai/key-rotation';
 import { generateSortirOutcomeWithAdvice } from '@/lib/ai/sortir-advice';
 import type { VisionEnsembleDecision } from '@/lib/ai/vision-classifier';
 
-test('collectKeysFromEnv menggabungkan key pool, key tunggal, dan key bernomor tanpa duplikasi', () => {
+test('collectKeysFromEnv menggabungkan key pool, key tunggal, dan key bernomor numerik tanpa duplikasi', () => {
   const keys = collectKeysFromEnv(
     {
       GROQ_API_KEYS: 'k1, k2\nk3',
       GROQ_API_KEY: 'k2;k4',
       GROQ_API_KEY_1: 'k5',
       GROQ_API_KEY_2: 'k1',
+      GROQ_API_KEY_10: 'k10',
+      GROQ_API_KEY_25: 'k25',
     },
     'GROQ',
   );
-  expect(keys).toEqual(['k1', 'k2', 'k3', 'k4', 'k5']);
+  expect(keys).toEqual(['k1', 'k2', 'k3', 'k4', 'k5', 'k10', 'k25']);
 });
 
 test('RotatingKeyPool & executeWithKeyRotation memutar round-robin dan melewati key yang terkena 429/402/413', async () => {
@@ -72,7 +77,52 @@ test('RotatingKeyPool & executeWithKeyRotation memutar round-robin dan melewati 
   expect(pool.isCoolingDown('keyA', now)).toBe(false);
 });
 
-test('parseRetryAfterFromText & classifyHttpStatusForRotation mengenali batas token, quota, dan waktu tunggu', () => {
+test('EnvApiKeyRotator otomatis berpindah saat 429 atau auth error (401/403/API_KEY_INVALID) tanpa membocorkan key', async () => {
+  const now = 2_000_000;
+  const rotator = new EnvApiKeyRotator({
+    prefix: 'GROQ',
+    env: {
+      GROQ_API_KEY_1: 'gsk_secret_invalid_key_1111',
+      GROQ_API_KEY_2: 'gsk_secret_ratelimited_2222',
+      GROQ_API_KEY_3: 'gsk_secret_healthy_key_3333',
+    },
+  });
+
+  const attempted: string[] = [];
+  const value = await rotator.execute(
+    async (key) => {
+      attempted.push(key);
+      if (key.endsWith('1111')) throw { status: 401, message: 'Invalid API Key' };
+      if (key.endsWith('2222')) throw { status: 429, message: 'Too many requests, try again in 45s' };
+      return 'rotated-success';
+    },
+    undefined,
+    () => now,
+  );
+
+  expect(value).toBe('rotated-success');
+  expect(attempted).toEqual([
+    'gsk_secret_invalid_key_1111',
+    'gsk_secret_ratelimited_2222',
+    'gsk_secret_healthy_key_3333',
+  ]);
+
+  const status = rotator.getStatus(now);
+  expect(status.total).toBe(3);
+  expect(status.healthy).toBe(1);
+  expect(status.cooling).toBe(2);
+  expect(JSON.stringify(status)).not.toContain('gsk_secret_');
+  expect(maskApiKey('gsk_secret_healthy_key_3333')).toBe('gsk_...3333');
+  expect(redactSecrets('Authorization: Bearer gsk_secret_12345678 failed')).not.toContain('gsk_secret_12345678');
+
+  // Saat seluruh key sedang cooldown, key rate-limit (429) diprioritaskan sebelum key auth error (401)
+  const pool = new RotatingKeyPool();
+  pool.markCooldown('auth-bad', 100_000, 'auth_401', now);
+  pool.markCooldown('quota-temp', 250_000, 'quota_429', now);
+  expect(pool.orderKeys(['auth-bad', 'quota-temp'], now + 1_000)[0]).toBe('quota-temp');
+});
+
+test('parseRetryAfterFromText & classifyHttpStatusForRotation mengenali batas token, quota, auth, dan waktu tunggu', () => {
   expect(parseRetryAfterFromText('Please try again in 1m15s.')).toBe(75_000);
   expect(parseRetryAfterFromText('retryDelay: 25.5s')).toBe(25_500);
 
@@ -83,6 +133,14 @@ test('parseRetryAfterFromText & classifyHttpStatusForRotation mengenali batas to
   const geminiQuota = classifyHttpStatusForRotation(undefined, undefined, 'RESOURCE_EXHAUSTED: insufficient_quota');
   expect(geminiQuota.rotate).toBe(true);
   expect(geminiQuota.cooldownMs).toBe(300_000);
+
+  const auth403 = classifyHttpStatusForRotation(403, undefined, 'PERMISSION_DENIED');
+  expect(auth403.rotate).toBe(true);
+  expect(auth403.reason).toBe('auth_403');
+
+  const geminiInvalidKey400 = classifyHttpStatusForRotation(400, undefined, 'API_KEY_INVALID: API key not valid');
+  expect(geminiInvalidKey400.rotate).toBe(true);
+  expect(geminiInvalidKey400.reason).toBe('auth_400');
 
   const badReq = classifyHttpStatusForRotation(400, undefined, 'invalid parameter');
   expect(badReq.rotate).toBe(false);

@@ -22,9 +22,14 @@ _DAILY_QUOTA_RE = re.compile(
     re.IGNORECASE,
 )
 _AUTH_RE = re.compile(
-    r"\b(401|403)\b|invalid[_ -]?api[_ -]?key|api_key_invalid|permission_denied|unauthenticated|unauthorized",
+    r"\b(401|403)\b|invalid[_ -]?api[_ -]?key|api[_ -]?key[_ -]?(?:not[_ -]?valid|invalid|expired|revoked)|permission[_ -]?denied|unauthenticated|unauthorized|invalid[_ -]?authentication",
     re.IGNORECASE,
 )
+
+
+def _redact_secrets(text: str) -> str:
+    text = re.sub(r"\b(Bearer)\s+[A-Za-z0-9._-]{8,}\b", r"\1 [redacted]", text, flags=re.IGNORECASE)
+    return re.sub(r"\b(gsk_|AIza|sk-)[A-Za-z0-9_-]{6,}\b", "[redacted]", text)
 _RETRY_MIN_SEC_RE = re.compile(
     r"(?:try again in|retry(?: after| in|Delay)?[:\s\"]*)\s*(\d+)\s*m(?:in(?:utes?)?)?\s*(\d+(?:\.\d+)?)?\s*s",
     re.IGNORECASE,
@@ -207,6 +212,16 @@ def _ask_groq_text(messages: list[dict], model: str, fallback_models: list[str] 
         for idx, candidate in enumerate(candidates):
             try:
                 response = _post_groq_chat(api_key, messages, candidate, True, timeout_sec)
+                if response.status_code == 400 and _AUTH_RE.search(response.text or ""):
+                    cd = classify_exception_cooldown(
+                        status_code=response.status_code,
+                        message=_redact_secrets(response.text[:300]) if response.text else None,
+                        headers=dict(response.headers),
+                    )
+                    _groq_pool.mark_cooldown(api_key, cd)
+                    last_exc = RuntimeError(f"Groq HTTP {response.status_code}")
+                    break
+
                 if response.status_code == 400 and not _TOKEN_QUOTA_RE.search(response.text or ""):
                     response_no_json = _post_groq_chat(api_key, messages, candidate, False, timeout_sec)
                     if response_no_json.ok:
@@ -217,7 +232,7 @@ def _ask_groq_text(messages: list[dict], model: str, fallback_models: list[str] 
                 if response.status_code in (401, 402, 403, 413, 429) or response.status_code >= 500:
                     cd = classify_exception_cooldown(
                         status_code=response.status_code,
-                        message=response.text[:300] if response.text else None,
+                        message=_redact_secrets(response.text[:300]) if response.text else None,
                         headers=dict(response.headers),
                     )
                     _groq_pool.mark_cooldown(api_key, cd)
@@ -232,12 +247,12 @@ def _ask_groq_text(messages: list[dict], model: str, fallback_models: list[str] 
                 return extract_json(response.json()["choices"][0]["message"]["content"])
             except requests.RequestException as e:
                 _groq_pool.mark_cooldown(api_key, 15.0)
-                last_exc = e
+                last_exc = RuntimeError(_redact_secrets(str(e)))
                 break
             except ValueError as e:
                 last_exc = e
 
-    raise RuntimeError(f"Semua key Groq gagal: {last_exc}")
+    raise RuntimeError(f"Semua key Groq gagal: {_redact_secrets(str(last_exc))}")
 
 
 def _ask_gemini_text(prompt: str, timeout_sec: int) -> dict:
@@ -261,10 +276,14 @@ def _ask_gemini_text(prompt: str, timeout_sec: int) -> dict:
                 json=payload,
                 timeout=timeout_sec,
             )
-            if response.status_code in (401, 402, 403, 413, 429) or response.status_code >= 500:
+            if (
+                response.status_code in (401, 402, 403, 413, 429)
+                or response.status_code >= 500
+                or (response.status_code == 400 and _AUTH_RE.search(response.text or ""))
+            ):
                 cd = classify_exception_cooldown(
                     status_code=response.status_code,
-                    message=response.text[:300] if response.text else None,
+                    message=_redact_secrets(response.text[:300]) if response.text else None,
                     headers=dict(response.headers),
                 )
                 _gemini_pool.mark_cooldown(api_key, cd)
@@ -278,11 +297,11 @@ def _ask_gemini_text(prompt: str, timeout_sec: int) -> dict:
             return extract_json(text)
         except requests.RequestException as e:
             _gemini_pool.mark_cooldown(api_key, 15.0)
-            last_exc = e
+            last_exc = RuntimeError(_redact_secrets(str(e)))
         except (KeyError, IndexError, ValueError) as e:
             last_exc = e
 
-    raise RuntimeError(f"Semua key Gemini gagal: {last_exc}")
+    raise RuntimeError(f"Semua key Gemini gagal: {_redact_secrets(str(last_exc))}")
 
 
 def _provider_order() -> list[str]:
