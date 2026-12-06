@@ -2,7 +2,7 @@
 /**
  * AuthService — terhubung ke Route Handlers /api/auth/* (SQLite + Prisma + bcryptjs + cookie bertanda tangan).
  */
-import { __DEMO_PASSWORDS, AUTH_NOTE, LOGIN_MAX_ATTEMPTS, OTP_DEMO } from '@/lib/data';
+import { __DEMO_PASSWORDS, AUTH_NOTE, LOGIN_MAX_ATTEMPTS } from '@/lib/data';
 import { useDb, db, dbPatch } from '@/lib/store/db';
 import { hydrateFromServer } from '@/lib/store/bootstrap';
 import { useSession } from '@/lib/store/session';
@@ -10,7 +10,6 @@ import { useSortir } from '@/lib/store/sortir';
 import { useCart } from '@/lib/store/cart';
 import { useWishlist } from '@/lib/store/wishlist';
 import { maskEmail } from '@/lib/format';
-import { delay } from './util';
 import type { Account, BuyerProfile } from '@/types/user';
 
 const memPasswords = new Map<string, string>();
@@ -23,10 +22,15 @@ export const LOCKED_MSG = 'Terlalu banyak percobaan gagal. Coba lagi dalam 15 me
 export const OTP_TOO_MANY = 'Terlalu banyak percobaan. Kirim ulang kode untuk mencoba lagi.';
 export const MAX_ATTEMPTS = LOGIN_MAX_ATTEMPTS;
 export const EMAIL_TAKEN_MSG = 'Email ini sudah terdaftar. Masuk, atau atur ulang kata sandi jika lupa.';
-export const OTP_HINT_CODE = OTP_DEMO;
 export { maskEmail };
 
 export type LoginResult = { ok: true; account: Account } | { ok: false; error: string; attempts: number; locked?: boolean };
+export type SendOtpResult =
+  | { ok: true; delivery: 'email' | 'in_app'; expiresInSec: number; previewCode?: string }
+  | { ok: false; field?: 'email'; error: string };
+export type VerifyOtpResult =
+  | { ok: true; otpToken: string }
+  | { ok: false; error: string; tries: number };
 
 function syncProfile(acc: Account, profile?: BuyerProfile | null, resetUserSlices = false) {
   dbPatch((s) => ({
@@ -42,6 +46,28 @@ function syncProfile(acc: Account, profile?: BuyerProfile | null, resetUserSlice
         }
       : {}),
   }));
+}
+
+async function sendOtpRequest(email: string, purpose: 'register' | 'reset', name?: string): Promise<SendOtpResult> {
+  const res = await fetch('/api/auth/send-otp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, purpose, ...(name ? { name } : {}) }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data?.ok) {
+    return {
+      ok: false,
+      field: data?.field === 'email' ? 'email' : undefined,
+      error: data?.error || 'Gagal mengirim kode verifikasi email.',
+    };
+  }
+  return {
+    ok: true,
+    delivery: data.delivery === 'email' ? 'email' : 'in_app',
+    expiresInSec: Number(data.expiresInSec) || 600,
+    ...(typeof data.previewCode === 'string' ? { previewCode: data.previewCode } : {}),
+  };
 }
 
 export const authService = {
@@ -102,39 +128,45 @@ export const authService = {
     return !!findByEmail(email);
   },
 
-  async register(dto: { name: string; email: string; phone: string; pass: string }): Promise<{ ok: true } | { ok: false; field: 'email'; error: string }> {
+  async register(dto: { name: string; email: string; phone: string; pass: string }): Promise<SendOtpResult> {
     if (findByEmail(dto.email)) return { ok: false, field: 'email', error: EMAIL_TAKEN_MSG };
-    try {
-      const res = await fetch('/api/auth/check-email', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: dto.email }),
-      });
-      const data = await res.json().catch(() => null);
-      if (res.status === 400 && data?.error) {
-        return { ok: false, field: 'email', error: data.error };
-      }
-      if (res.ok && data?.ok && data.available === false) {
-        return { ok: false, field: 'email', error: EMAIL_TAKEN_MSG };
-      }
-    } catch {
-      // Fallback: continue to OTP and let /api/auth/register perform authoritative check
-    }
-    return { ok: true };
+    return sendOtpRequest(dto.email, 'register', dto.name);
   },
 
-  checkOtp(code: string, tries: number, _emailMustExist?: string): { ok: true } | { ok: false; error: string; tries: number } {
-    const c = String(code).replace(/\D/g, '');
-    if (tries >= 5) return { ok: false, error: OTP_TOO_MANY, tries };
-    if (c.length !== 6) return { ok: false, error: 'Kode terdiri dari 6 angka.', tries };
-    if (c !== OTP_DEMO) {
-      const n = tries + 1;
-      return { ok: false, tries: n, error: n >= 5 ? OTP_TOO_MANY : 'Kode salah atau sudah kedaluwarsa. Sisa percobaan: ' + (5 - n) + '.' };
-    }
-    return { ok: true };
+  async resendOtp(email: string, purpose: 'register' | 'reset', name?: string): Promise<SendOtpResult> {
+    return sendOtpRequest(email, purpose, name);
   },
 
-  async verifySignupOtp(dto: { name: string; email: string; phone: string; pass: string }): Promise<Account> {
+  async verifyOtp(email: string, purpose: 'register' | 'reset', code: string, currentTries: number): Promise<VerifyOtpResult> {
+    const clean = String(code).replace(/\D/g, '');
+    if (currentTries >= 5) return { ok: false, error: OTP_TOO_MANY, tries: currentTries };
+    if (clean.length !== 6) return { ok: false, error: 'Kode terdiri dari 6 angka.', tries: currentTries };
+
+    const res = await fetch('/api/auth/verify-otp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, purpose, code: clean }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok || typeof data.otpToken !== 'string') {
+      const tries = typeof data?.tries === 'number' ? data.tries : currentTries + 1;
+      return {
+        ok: false,
+        tries,
+        error: data?.error || 'Kode verifikasi salah atau sudah kedaluwarsa.',
+      };
+    }
+    return { ok: true, otpToken: data.otpToken };
+  },
+
+  async verifySignupOtp(dto: {
+    name: string;
+    email: string;
+    phone: string;
+    pass: string;
+    otp?: string;
+    otpToken?: string;
+  }): Promise<Account> {
     const res = await fetch('/api/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -143,11 +175,15 @@ export const authService = {
         email: dto.email,
         phone: dto.phone,
         password: dto.pass,
+        ...(dto.otpToken ? { otpToken: dto.otpToken } : { otp: dto.otp }),
       }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
-      throw new Error(data.error || 'Gagal mendaftar');
+      const err = new Error(data.error || 'Gagal mendaftar') as Error & { field?: string; tries?: number };
+      err.field = data.field;
+      err.tries = data.tries;
+      throw err;
     }
     const acc: Account = data.account;
     memPasswords.set(acc.id, dto.pass);
@@ -160,8 +196,8 @@ export const authService = {
     return acc;
   },
 
-  async requestReset(_email: string): Promise<void> {
-    await delay(500);
+  async requestReset(email: string): Promise<SendOtpResult> {
+    return sendOtpRequest(email, 'reset');
   },
 
   isSamePassword(email: string, pass: string) {
@@ -169,11 +205,11 @@ export const authService = {
     return !!acc && passwordOf(acc.id) === pass;
   },
 
-  async resetPassword(email: string, pass: string): Promise<void> {
+  async resetPassword(email: string, pass: string, otpToken: string): Promise<void> {
     const res = await fetch('/api/auth/reset-password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, newPassword: pass }),
+      body: JSON.stringify({ email, newPassword: pass, otpToken }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));

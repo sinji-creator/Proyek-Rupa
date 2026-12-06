@@ -128,17 +128,21 @@ export const gemini = {
       .map((m) => (m.role === 'assistant' ? `Asisten: ${m.content}` : m.content))
       .join('\n\n');
     const model = opts.model || process.env.GEMINI_TEXT_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+    const timeoutMs = Math.max(2_000, opts.timeoutMs ?? 9_000);
 
     const text = await executeWithKeyRotation(
       keys,
       geminiPool,
       async (apiKey) => {
         const ai = createClient(apiKey);
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
           const response = await ai.models.generateContent({
             model,
             contents: contents || 'Halo',
             config: {
+              abortSignal: ctrl.signal,
               ...(systemParts ? { systemInstruction: systemParts } : {}),
               ...(opts.json ? { responseMimeType: 'application/json' } : {}),
             },
@@ -148,8 +152,11 @@ export const gemini = {
           return out;
         } catch (err) {
           if (err instanceof GeminiClientError) throw err;
+          if (ctrl.signal.aborted) throw new GeminiClientError('http', 408, undefined, 'gemini_timeout');
           const info = extractErrorInfo(err);
           throw new GeminiClientError('http', info.status, info.retryAfterMs, info.detail);
+        } finally {
+          clearTimeout(timer);
         }
       },
       classifyGeminiError,
@@ -173,12 +180,15 @@ export const gemini = {
     if (!parsedImg) throw new GeminiClientError('format');
 
     const model = opts.model || process.env.GEMINI_VISION_MODEL?.trim() || process.env.GEMINI_TEXT_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+    const timeoutMs = Math.max(3_000, opts.timeoutMs ?? 12_000);
 
     const text = await executeWithKeyRotation(
       keys,
       geminiPool,
       async (apiKey) => {
         const ai = createClient(apiKey);
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
           const response = await ai.models.generateContent({
             model,
@@ -189,6 +199,7 @@ export const gemini = {
               ],
             },
             config: {
+              abortSignal: ctrl.signal,
               responseMimeType: 'application/json',
             },
           });
@@ -197,8 +208,11 @@ export const gemini = {
           return out;
         } catch (err) {
           if (err instanceof GeminiClientError) throw err;
+          if (ctrl.signal.aborted) throw new GeminiClientError('http', 408, undefined, 'gemini_timeout');
           const info = extractErrorInfo(err);
           throw new GeminiClientError('http', info.status, info.retryAfterMs, info.detail);
+        } finally {
+          clearTimeout(timer);
         }
       },
       classifyGeminiError,

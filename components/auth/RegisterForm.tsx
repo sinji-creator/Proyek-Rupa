@@ -1,7 +1,7 @@
 'use client';
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
-import { authService, EMAIL_TAKEN_MSG, maskEmail, OTP_HINT_CODE } from '@/lib/services/auth.service';
+import { authService, EMAIL_TAKEN_MSG, maskEmail, OTP_TOO_MANY } from '@/lib/services/auth.service';
 import { registerSchema, fieldErrors } from '@/lib/validation';
 import { toast } from '@/lib/store/toast';
 import { ErrorText, Input } from '@/components/ui/Field';
@@ -28,6 +28,8 @@ export function RegisterForm() {
   const [otpErr, setOtpErr] = useState('');
   const [tries, setTries] = useState(0);
   const [sent, setSent] = useState(0);
+  const [delivery, setDelivery] = useState<'email' | 'in_app'>('in_app');
+  const [previewCode, setPreviewCode] = useState('');
 
   const set = (f: Field, val: string) => {
     setV((x) => ({ ...x, [f]: val }));
@@ -48,17 +50,28 @@ export function RegisterForm() {
     try {
       const res = await authService.register({ name: v.name, email: v.email, phone: v.phone, pass: v.pass });
       if (!res.ok) {
-        setErrors({ [res.field]: res.error });
-        focusId('rg-' + res.field);
+        if (res.field) {
+          setErrors({ [res.field]: res.error });
+          focusId('rg-' + res.field);
+        } else {
+          toast(res.error, { kind: 'warn' });
+        }
         return;
       }
+      setDelivery(res.delivery);
+      setPreviewCode(res.previewCode || '');
       setStep(2);
       setOtp('');
       setOtpErr('');
       setTries(0);
       setSent((n) => n + 1);
       focusId('rg-otp');
-      toast('Kode verifikasi dikirim ke ' + maskEmail(v.email.trim()) + ' (simulasi)', { kind: 'info' });
+      toast(
+        res.delivery === 'email'
+          ? 'Kode verifikasi telah dikirim ke ' + maskEmail(v.email.trim())
+          : 'Kode verifikasi dibuat untuk ' + maskEmail(v.email.trim()),
+        { kind: 'info' },
+      );
     } catch {
       toast('Tidak dapat terhubung ke server. Coba lagi sebentar.', { kind: 'warn' });
     } finally {
@@ -68,35 +81,62 @@ export function RegisterForm() {
 
   async function verify(e: FormEvent) {
     e.preventDefault();
-    const r = authService.checkOtp(otp, tries);
-    if (!r.ok) {
-      setTries(r.tries);
-      if (r.tries !== tries) setOtp('');
-      setOtpErr(r.error);
+    const clean = String(otp).replace(/\D/g, '');
+    if (tries >= 5) {
+      setOtpErr(OTP_TOO_MANY);
+      return;
+    }
+    if (clean.length !== 6) {
+      setOtpErr('Kode terdiri dari 6 angka.');
       return;
     }
     setOtpErr('');
     setLoading(true);
     busyRef.current = true;
     try {
-      await authService.verifySignupOtp({ name: v.name, email: v.email, phone: v.phone, pass: v.pass });
+      await authService.verifySignupOtp({ name: v.name, email: v.email, phone: v.phone, pass: v.pass, otp: clean });
       setV((x) => ({ ...x, pass: '', pass2: '' }));
+      setPreviewCode('');
       setStep(3);
       toTop();
     } catch (err) {
       busyRef.current = false;
-      setOtpErr(err instanceof Error ? err.message : 'Gagal membuat akun. Coba lagi.');
+      const e2 = err as Error & { field?: string; tries?: number };
+      if (typeof e2.tries === 'number') {
+        if (e2.tries !== tries) setOtp('');
+        setTries(e2.tries);
+      }
+      setOtpErr(e2 instanceof Error ? e2.message : 'Gagal memverifikasi kode. Coba lagi.');
     } finally {
       setLoading(false);
     }
   }
 
-  function resend() {
-    setSent((n) => n + 1);
-    setTries(0);
-    setOtp('');
-    setOtpErr('');
-    toast('Kode baru dikirim ke ' + maskEmail(v.email.trim()) + ' (simulasi)', { kind: 'info' });
+  async function resend() {
+    setLoading(true);
+    try {
+      const res = await authService.resendOtp(v.email, 'register', v.name);
+      if (!res.ok) {
+        toast(res.error, { kind: 'warn' });
+        return;
+      }
+      setDelivery(res.delivery);
+      setPreviewCode(res.previewCode || '');
+      setSent((n) => n + 1);
+      setTries(0);
+      setOtp('');
+      setOtpErr('');
+      toast(
+        res.delivery === 'email'
+          ? 'Kode baru dikirim ke ' + maskEmail(v.email.trim())
+          : 'Kode verifikasi baru dibuat untuk ' + maskEmail(v.email.trim()),
+        { kind: 'info' },
+      );
+    } catch {
+      toast('Gagal mengirim ulang kode. Coba lagi sebentar.', { kind: 'warn' });
+    } finally {
+      setLoading(false);
+    }
   }
 
   const firstName = v.name.trim().split(' ')[0] || 'teman';
@@ -174,8 +214,25 @@ export function RegisterForm() {
           <p className="eyebrow">Langkah 2 dari 2</p>
           <h1 className="h1">Verifikasi email</h1>
           <p className="muted">
-            Kami mengirim kode 6 digit ke <b>{maskEmail(v.email.trim())}</b>. Kode berlaku 10 menit.
+            {delivery === 'email'
+              ? <>Kami mengirim kode 6 digit ke <b>{maskEmail(v.email.trim())}</b>. Periksa kotak masuk atau folder spam. Kode berlaku 10 menit.</>
+              : <>Kode verifikasi 6 digit untuk <b>{v.email.trim()}</b> telah dibuat dan berlaku selama 10 menit.</>}
           </p>
+          {delivery === 'in_app' && previewCode ? (
+            <div className="notice" role="status" aria-live="polite" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+              <div className="col gap-4">
+                <span>Kode verifikasi kamu: <b data-testid="otp-preview-code" style={{ letterSpacing: '0.18em', fontSize: '1.1em' }}>{previewCode}</b></span>
+                <span className="fine">Layanan kirim email belum terhubung di server ini, jadi kode verifikasi langsung ditampilkan di sini.</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => { setOtp(previewCode); setOtpErr(''); }}
+              >
+                Isi kode
+              </button>
+            </div>
+          ) : null}
           <form className="col gap-16" onSubmit={verify} noValidate>
             <div className="field">
               <label className="lbl" htmlFor="rg-otp">Kode verifikasi</label>
@@ -187,15 +244,15 @@ export function RegisterForm() {
                 describedBy={(otpErr ? 'rg-otp-err ' : '') + 'rg-otp-help'}
               />
               <ErrorText id="rg-otp-err">{otpErr}</ErrorText>
-              <p className="help" id="rg-otp-help">Prototipe: gunakan kode <b>{OTP_HINT_CODE}</b>.</p>
+              <p className="help" id="rg-otp-help">Masukkan 6 angka kode verifikasi yang aktif untuk melanjutkan pendaftaran.</p>
             </div>
             <button className="btn btn-primary btn-lg w100" type="submit" disabled={loading}>
               {loading ? 'Memverifikasi…' : 'Verifikasi dan buat akun'}
             </button>
           </form>
           <div className="row between center wrapf gap-8">
-            <ResendTimer key={sent} onResend={resend} />
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setStep(1); setOtp(''); setOtpErr(''); }}>
+            <ResendTimer key={sent} onResend={() => void resend()} />
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setStep(1); setOtp(''); setOtpErr(''); setPreviewCode(''); }}>
               Ganti email
             </button>
           </div>

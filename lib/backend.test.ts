@@ -278,3 +278,47 @@ test('EnvApiKeyRotator collects numbered env keys and switches on 429 and auth e
   assert.equal(rotator.getStatus().cooling, 2);
   assert.equal(redactSecrets('Bad key gsk_key_one_11111111'), 'Bad key [redacted]');
 });
+
+test('parseJson unwraps markdown code fences and ignores invalid JSON', async () => {
+  const { parseJson } = await import('./ai/assistant-schema');
+  assert.deepEqual(parseJson('{"intent":"shop"}'), { intent: 'shop' });
+  assert.deepEqual(parseJson('```json\n{"intent":"consult","gift":false}\n```'), {
+    intent: 'consult',
+    gift: false,
+  });
+  assert.deepEqual(parseJson('```\n{"ok":true}\n```'), { ok: true });
+  assert.equal(parseJson('not valid json'), undefined);
+  assert.equal(parseJson('   '), undefined);
+});
+
+test('server-otp generates 6-digit codes, hashes deterministically per email/purpose, and verifies proof tokens', async () => {
+  const Module = (await import('node:module')).default as unknown as {
+    _resolveFilename: (request: string, parent: unknown, isMain: boolean, options: unknown) => string;
+  };
+  const origResolve = Module._resolveFilename;
+  Module._resolveFilename = function (request: string, parent: unknown, isMain: boolean, options: unknown) {
+    if (request === 'server-only') return origResolve.call(this, 'zod', parent, isMain, options);
+    return origResolve.call(this, request, parent, isMain, options);
+  };
+
+  try {
+    const { generateOtpCode, hashOtpCode, createOtpProofToken, verifyOtpProofToken } = await import('./server-otp');
+    const code = generateOtpCode();
+    assert.match(code, /^\d{6}$/);
+
+    const h1 = hashOtpCode('User@Example.COM', 'register', code);
+    const h2 = hashOtpCode(' user@example.com ', 'register', code);
+    const hReset = hashOtpCode('user@example.com', 'reset', code);
+    assert.equal(h1, h2);
+    assert.notEqual(h1, hReset);
+
+    const token = createOtpProofToken('User@Example.COM', 'register', 'otp_row_1');
+    assert.equal(verifyOtpProofToken('user@example.com', 'register', token), true);
+    assert.equal(verifyOtpProofToken('other@example.com', 'register', token), false);
+    assert.equal(verifyOtpProofToken('user@example.com', 'reset', token), false);
+    assert.equal(verifyOtpProofToken('user@example.com', 'register', token.slice(0, -4) + 'AAAA'), false);
+  } finally {
+    Module._resolveFilename = origResolve;
+  }
+});
+

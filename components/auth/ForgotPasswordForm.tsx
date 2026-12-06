@@ -1,7 +1,7 @@
 'use client';
 import { useState, type FormEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { authService, maskEmail, OTP_HINT_CODE } from '@/lib/services/auth.service';
+import { authService, maskEmail } from '@/lib/services/auth.service';
 import { resetEmailSchema, resetPasswordSchema, fieldErrors } from '@/lib/validation';
 import { toast } from '@/lib/store/toast';
 import { ErrorText, Input } from '@/components/ui/Field';
@@ -24,6 +24,9 @@ export function ForgotPasswordForm() {
   const [otpErr, setOtpErr] = useState('');
   const [tries, setTries] = useState(0);
   const [sent, setSent] = useState(0);
+  const [delivery, setDelivery] = useState<'email' | 'in_app'>('in_app');
+  const [previewCode, setPreviewCode] = useState('');
+  const [otpToken, setOtpToken] = useState('');
   const [pass, setPass] = useState('');
   const [pass2, setPass2] = useState('');
 
@@ -42,39 +45,78 @@ export function ForgotPasswordForm() {
     if (er.email) { setErrors(er); focusId('fp-email'); return; }
     setErrors({});
     setLoading(true);
-    await authService.requestReset(email.trim());
-    setLoading(false);
-    setStep(2);
-    setOtp('');
-    setOtpErr('');
-    setTries(0);
-    setSent((n) => n + 1);
-    focusId('fp-otp');
-  }
-
-  function verify(e: FormEvent) {
-    e.preventDefault();
-    // Email tak terdaftar gagal seperti kode salah — tidak membocorkan keberadaan akun.
-    const r = authService.checkOtp(otp, tries, email.trim());
-    if (!r.ok) {
-      if (r.tries !== tries) setOtp('');
-      setTries(r.tries);
-      setOtpErr(r.error);
-      return;
+    try {
+      const res = await authService.requestReset(email.trim());
+      if (!res.ok) {
+        toast(res.error, { kind: 'warn' });
+        return;
+      }
+      setDelivery(res.delivery);
+      setPreviewCode(res.previewCode || '');
+      setOtpToken('');
+      setStep(2);
+      setOtp('');
+      setOtpErr('');
+      setTries(0);
+      setSent((n) => n + 1);
+      focusId('fp-otp');
+    } catch {
+      toast('Gagal menghubungi server. Coba lagi sebentar.', { kind: 'warn' });
+    } finally {
+      setLoading(false);
     }
-    setOtpErr('');
-    setPass('');
-    setPass2('');
-    setStep(3);
-    focusId('fp-pass');
   }
 
-  function resend() {
-    setSent((n) => n + 1);
-    setTries(0);
-    setOtp('');
-    setOtpErr('');
-    toast('Kode baru dikirim ke ' + maskEmail(email.trim()) + ' (simulasi)', { kind: 'info' });
+  async function verify(e: FormEvent) {
+    e.preventDefault();
+    setLoading(true);
+    try {
+      const r = await authService.verifyOtp(email.trim(), 'reset', otp, tries);
+      if (!r.ok) {
+        if (r.tries !== tries) setOtp('');
+        setTries(r.tries);
+        setOtpErr(r.error);
+        return;
+      }
+      setOtpToken(r.otpToken);
+      setOtpErr('');
+      setPreviewCode('');
+      setPass('');
+      setPass2('');
+      setStep(3);
+      focusId('fp-pass');
+    } catch {
+      setOtpErr('Gagal memverifikasi kode. Coba lagi.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function resend() {
+    setLoading(true);
+    try {
+      const res = await authService.resendOtp(email.trim(), 'reset');
+      if (!res.ok) {
+        toast(res.error, { kind: 'warn' });
+        return;
+      }
+      setDelivery(res.delivery);
+      setPreviewCode(res.previewCode || '');
+      setSent((n) => n + 1);
+      setTries(0);
+      setOtp('');
+      setOtpErr('');
+      toast(
+        res.delivery === 'email'
+          ? 'Kode baru dikirim ke ' + maskEmail(email.trim())
+          : 'Kode verifikasi baru dibuat untuk ' + maskEmail(email.trim()),
+        { kind: 'info' },
+      );
+    } catch {
+      toast('Gagal mengirim ulang kode. Coba lagi sebentar.', { kind: 'warn' });
+    } finally {
+      setLoading(false);
+    }
   }
 
   async function submitPass(e: FormEvent) {
@@ -84,12 +126,18 @@ export function ForgotPasswordForm() {
     if (Object.keys(er).length) { setErrors(er); focusFirst('fp', er, ['pass', 'pass2']); return; }
     setErrors({});
     setLoading(true);
-    await authService.resetPassword(email.trim(), pass);
-    setLoading(false);
-    setPass('');
-    setPass2('');
-    setStep(4);
-    toTop();
+    try {
+      await authService.resetPassword(email.trim(), pass, otpToken);
+      setPass('');
+      setPass2('');
+      setOtpToken('');
+      setStep(4);
+      toTop();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal mengatur ulang kata sandi', { kind: 'warn' });
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
@@ -127,8 +175,25 @@ export function ForgotPasswordForm() {
         <div className="col gap-16">
           <h1 className="h1">Cek email kamu</h1>
           <p className="muted">
-            Jika <b>{maskEmail(email.trim())}</b> terdaftar, kode 6 digit sudah kami kirim. Kode berlaku 10 menit.
+            {delivery === 'email'
+              ? <>Jika <b>{maskEmail(email.trim())}</b> terdaftar, kode 6 digit sudah kami kirim. Kode berlaku 10 menit.</>
+              : <>Kode verifikasi 6 digit untuk <b>{email.trim()}</b> telah dibuat dan berlaku selama 10 menit.</>}
           </p>
+          {delivery === 'in_app' && previewCode ? (
+            <div className="notice" role="status" aria-live="polite" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+              <div className="col gap-4">
+                <span>Kode verifikasi kamu: <b style={{ letterSpacing: '0.18em', fontSize: '1.1em' }}>{previewCode}</b></span>
+                <span className="fine">Layanan kirim email belum terhubung di server ini, jadi kode verifikasi langsung ditampilkan di sini.</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => { setOtp(previewCode); setOtpErr(''); }}
+              >
+                Isi kode
+              </button>
+            </div>
+          ) : null}
           <form className="col gap-16" onSubmit={verify} noValidate>
             <div className="field">
               <label className="lbl" htmlFor="fp-otp">Kode verifikasi</label>
@@ -140,13 +205,15 @@ export function ForgotPasswordForm() {
                 describedBy={(otpErr ? 'fp-otp-err ' : '') + 'fp-otp-help'}
               />
               <ErrorText id="fp-otp-err">{otpErr}</ErrorText>
-              <p className="help" id="fp-otp-help">Prototipe: gunakan kode <b>{OTP_HINT_CODE}</b>.</p>
+              <p className="help" id="fp-otp-help">Masukkan 6 angka kode verifikasi untuk mengatur ulang kata sandi.</p>
             </div>
-            <button className="btn btn-primary btn-lg w100" type="submit">Verifikasi kode</button>
+            <button className="btn btn-primary btn-lg w100" type="submit" disabled={loading}>
+              {loading ? 'Memverifikasi…' : 'Verifikasi kode'}
+            </button>
           </form>
           <div className="row between center wrapf gap-8">
-            <ResendTimer key={sent} onResend={resend} />
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setStep(1); setOtp(''); setOtpErr(''); }}>
+            <ResendTimer key={sent} onResend={() => void resend()} />
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setStep(1); setOtp(''); setOtpErr(''); setPreviewCode(''); }}>
               Ganti email
             </button>
           </div>

@@ -11,7 +11,7 @@ export const SIG_COOKIE = 'rupa_sig';
 
 const globalForSecret = globalThis as typeof globalThis & { __rupaSessionSecret?: string };
 
-function sessionSecret(): string {
+export function getServerSecret(): string {
   const envSecret = process.env.SESSION_SECRET?.trim();
   if (envSecret) return envSecret;
   if (globalForSecret.__rupaSessionSecret) return globalForSecret.__rupaSessionSecret;
@@ -41,7 +41,7 @@ function sessionSecret(): string {
 
 export function signSession(userId: string, role: string): string {
   return crypto
-    .createHmac('sha256', sessionSecret())
+    .createHmac('sha256', getServerSecret())
     .update(`${userId}:${role}`)
     .digest('hex');
 }

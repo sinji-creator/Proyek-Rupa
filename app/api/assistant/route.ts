@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { hasAnyTextLlmKey, isRotatedAuthError, rotatedTextChat } from '@/lib/clients/text-router';
+import { assistantRotatedTextChat, hasAnyTextLlmKey, isRotatedAuthError } from '@/lib/clients/text-router';
 import { respond } from '@/lib/ai/assistant-engine';
 import { answer, groqReason, type AnswerPath, type AnswerResult, type FailReason } from '@/lib/ai/assistant-llm';
 import { ASSISTANT_PROMPT_VERSION } from '@/lib/ai/assistant-prompts';
@@ -9,7 +9,7 @@ import type { AssistantReply } from '@/types/ai';
 
 /**
  * POST /api/assistant — AI Assistant (publik: tamu boleh memakai, proxy.ts tidak mencakup rute ini).
- * Alur: rate limit → validasi zod → sanitasi id → Router Teks Groq/Gemini (rotasi key) → fallback mesin aturan.
+ * Alur: rate limit → validasi zod → sanitasi id → Rotasi Groq/Gemini → fallback mesin aturan.
  */
 
 const REQUEST_BUDGET_MS = 9_000;
@@ -45,11 +45,26 @@ async function replyFor(req: AssistantRequest, started: number): Promise<RouteRe
   const engine = { mode: req.mode, ctx: req.ctx, compare: req.compare, hidden: req.hidden };
   if (!hasAnyTextLlmKey()) return { reply: respond(req.text, engine), path: 'fallback', reason: 'no_key' };
   const deadline = started + REQUEST_BUDGET_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await answer(req, { chat: rotatedTextChat, remainingMs: () => deadline - Date.now() });
+    const budgetWait = Math.max(1_000, deadline - Date.now() + 400);
+    const timeoutFallback = new Promise<RouteResult>((resolve) => {
+      timer = setTimeout(() => {
+        resolve({ reply: respond(req.text, engine), path: 'fallback', reason: 'timeout' });
+      }, budgetWait);
+    });
+    return await Promise.race([
+      answer(req, { chat: assistantRotatedTextChat, remainingMs: () => deadline - Date.now() }),
+      timeoutFallback,
+    ]);
   } catch (e) {
-    if (isRotatedAuthError(e)) return { reply: errorReply(MSG_DOWN), path: 'error', reason: groqReason(e) };
+    if (isRotatedAuthError(e)) {
+      log('auth_fallback', { reason: groqReason(e) });
+      return { reply: respond(req.text, engine), path: 'fallback', reason: groqReason(e) };
+    }
     return { reply: respond(req.text, engine), path: 'fallback', reason: 'exception' };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 

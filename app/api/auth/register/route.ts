@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { ensureSeeded } from '@/lib/prisma-seed';
 import { mapAccount, mapBuyerProfile } from '@/lib/backend-mappers';
 import { createSessionToken, setSessionCookies } from '@/lib/server-auth';
+import { verifyAndConsumeEmailOtp, verifyOtpProofToken } from '@/lib/server-otp';
 import { EMAIL_RE, pwRules } from '@/lib/validation';
 
 function formatJoinedMonth(): string {
@@ -27,6 +28,8 @@ export async function POST(req: NextRequest) {
     const email = typeof body.email === 'string' ? body.email.toLowerCase().trim() : '';
     const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
     const password = typeof body.password === 'string' ? body.password : '';
+    const otp = typeof body.otp === 'string' ? body.otp.trim() : '';
+    const otpToken = typeof body.otpToken === 'string' ? body.otpToken.trim() : '';
 
     if (name.length < 3) {
       return NextResponse.json({ ok: false, field: 'name', error: 'Tulis nama lengkap, minimal 3 huruf.' }, { status: 400 });
@@ -47,6 +50,23 @@ export async function POST(req: NextRequest) {
         { ok: false, field: 'email', error: 'Email ini sudah terdaftar. Masuk, atau atur ulang kata sandi jika lupa.' },
         { status: 409 },
       );
+    }
+
+    if (otpToken) {
+      if (!verifyOtpProofToken(email, 'register', otpToken)) {
+        return NextResponse.json(
+          { ok: false, field: 'otp', error: 'Sesi verifikasi email sudah kedaluwarsa. Kirim ulang kode.' },
+          { status: 400 },
+        );
+      }
+    } else {
+      const otpResult = await verifyAndConsumeEmailOtp({ email, purpose: 'register', code: otp });
+      if (!otpResult.ok) {
+        return NextResponse.json(
+          { ok: false, field: 'otp', tries: otpResult.tries, error: otpResult.error },
+          { status: otpResult.status },
+        );
+      }
     }
 
     const hashedPassword = bcrypt.hashSync(password, 10);

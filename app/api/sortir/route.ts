@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { CRISP_DM_SPEC, pythonSortirToOutcome } from '@/lib/ai/crisp-dm';
 import { analyzeSortirVision, analyzeTextOnlySortir } from '@/lib/ai/sortir-llm';
 import { extractJsonObject, SortirRequestSchema } from '@/lib/ai/sortir-schema';
-import { hasAnyTextLlmKey, rotatedVision } from '@/lib/clients/text-router';
+import { hasAnyTextLlmKey, isRotatedAuthError, rotatedVision } from '@/lib/clients/text-router';
 import { createRateLimiter } from '@/lib/rate-limit';
 import type { SortirOutcome } from '@/types/ai';
 
@@ -30,7 +30,7 @@ async function tryPythonBackend(imageDataUrl: string | undefined, description: s
   const baseUrl = process.env.PYTHON_AI_URL?.trim();
   if (!baseUrl) return null;
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 18_000);
+  const timer = setTimeout(() => ctrl.abort(), 4_000);
   try {
     const res = await fetch(baseUrl.replace(/\/+$/, '') + '/api/sortir', {
       method: 'POST',
@@ -94,7 +94,7 @@ export async function POST(request: NextRequest) {
     try {
       const res = await analyzeSortirVision(
         { imageDataUrl: req.imageDataUrl!, description: req.description },
-        rotatedVision,
+        (imageDataUrl, prompt, opts) => rotatedVision(imageDataUrl, prompt, { ...opts, timeoutMs: opts?.timeoutMs ?? 12_000 }),
       );
       const custom = res.outcome.status === 'done' ? res.outcome.customScenario : null;
       log('reply', {
@@ -108,14 +108,17 @@ export async function POST(request: NextRequest) {
       });
       return NextResponse.json<SortirOutcome>(res.outcome);
     } catch (err) {
+      const authFailed = isRotatedAuthError(err);
       log('vision_error', {
+        kind: authFailed ? 'auth' : 'upstream',
         reason: err instanceof Error ? err.message.slice(0, 140) : 'vision_failed',
         ms: Date.now() - started,
       });
       return NextResponse.json<SortirOutcome>({
         status: 'uploadChoice',
-        choiceReason:
-          'Semua Vision API (Groq Vision dan Gemini Vision) gagal memproses foto ini. Anda dapat mencoba ulang atau memilih kategori material secara manual di bawah.',
+        choiceReason: authFailed
+          ? 'API key Groq/Gemini belum valid atau belum dikonfigurasi. Periksa Settings > Secrets (atau .env.local), lalu coba ulang atau pilih kategori material secara manual di bawah.'
+          : 'Semua Vision API (Groq Vision dan Gemini Vision) gagal atau melewati batas waktu saat memproses foto ini. Anda dapat mencoba ulang atau memilih kategori material secara manual di bawah.',
         canRetry: true,
       });
     }

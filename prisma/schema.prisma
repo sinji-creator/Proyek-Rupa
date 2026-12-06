@@ -275,3 +275,16 @@ model ChatMessage {
   time      String
   createdAt DateTime @default(now())
 }
+
+model EmailOtp {
+  id         String    @id @default(cuid())
+  email      String
+  purpose    String    // "register" | "reset"
+  codeHash   String
+  attempts   Int       @default(0)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([email, purpose, createdAt])
+}

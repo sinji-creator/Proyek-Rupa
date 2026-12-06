@@ -234,3 +234,212 @@ test('groqFirstTextChatWithMeta & rotatedTextChat failover from Groq keys to Gem
     restore();
   }
 });
+
+test('assistantRotatedTextChat rotates round-robin Groq <-> Gemini even when TEXT_PROVIDER_ORDER=groq,gemini,openai', async () => {
+  const { groq } = await import('./groq');
+  const { gemini } = await import('./gemini');
+  const { assistantRotatedTextChat } = await import('./text-router');
+  const restore = saveEnv([
+    'TEXT_PROVIDER_ORDER',
+    'GROQ_API_KEY',
+    'GROQ_API_KEYS',
+    'GROQ_API_KEY_1',
+    'GROQ_API_KEY_2',
+    'GEMINI_API_KEY',
+    'GEMINI_API_KEYS',
+    'GEMINI_API_KEY_1',
+    'GEMINI_API_KEY_2',
+  ]);
+  const origFetch = globalThis.fetch;
+
+  try {
+    delete process.env.GROQ_API_KEY;
+    delete process.env.GROQ_API_KEYS;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEYS;
+    delete process.env.GROQ_API_KEY_2;
+    delete process.env.GEMINI_API_KEY_2;
+    process.env.TEXT_PROVIDER_ORDER = 'groq,gemini,openai';
+    process.env.GROQ_API_KEY_1 = 'gsk_rr_key_11111111111';
+    process.env.GEMINI_API_KEY_1 = 'AIzaRrKey111111111111';
+    groq.resetPool();
+    gemini.resetPool();
+    (globalThis as { __rupaProviderCursor?: number }).__rupaProviderCursor = 0;
+
+    const providersHit: string[] = [];
+    globalThis.fetch = (async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('api.groq.com')) {
+        providersHit.push('groq');
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: 'balasan groq' } }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      providersHit.push('gemini');
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { role: 'model', parts: [{ text: 'balasan gemini' }] } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const r1 = await assistantRotatedTextChat([{ role: 'user', content: 'satu' }]);
+    const r2 = await assistantRotatedTextChat([{ role: 'user', content: 'dua' }]);
+    const r3 = await assistantRotatedTextChat([{ role: 'user', content: 'tiga' }]);
+    assert.deepEqual([r1, r2, r3], ['balasan groq', 'balasan gemini', 'balasan groq']);
+    assert.deepEqual(providersHit, ['groq', 'gemini', 'groq']);
+  } finally {
+    globalThis.fetch = origFetch;
+    groq.resetPool();
+    gemini.resetPool();
+    restore();
+  }
+});
+
+test('assistantRotatedTextChat enforces shared deadline across provider timeout & fails over between Gemini and Groq', async () => {
+  const { groq } = await import('./groq');
+  const { gemini } = await import('./gemini');
+  const { assistantRotatedTextChat } = await import('./text-router');
+  const restore = saveEnv([
+    'TEXT_PROVIDER_ORDER',
+    'GROQ_API_KEY',
+    'GROQ_API_KEYS',
+    'GROQ_API_KEY_1',
+    'GROQ_API_KEY_2',
+    'GEMINI_API_KEY',
+    'GEMINI_API_KEYS',
+    'GEMINI_API_KEY_1',
+    'GEMINI_API_KEY_2',
+  ]);
+  const origFetch = globalThis.fetch;
+
+  try {
+    delete process.env.GROQ_API_KEY;
+    delete process.env.GROQ_API_KEYS;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEYS;
+    delete process.env.GROQ_API_KEY_2;
+    delete process.env.GEMINI_API_KEY_2;
+    process.env.TEXT_PROVIDER_ORDER = 'auto';
+    process.env.GROQ_API_KEY_1 = 'gsk_deadline_11111111';
+    process.env.GEMINI_API_KEY_1 = 'AIzaDeadline111111111';
+    groq.resetPool();
+    gemini.resetPool();
+    (globalThis as { __rupaProviderCursor?: number }).__rupaProviderCursor = 1; // starts with gemini
+
+    const calls: string[] = [];
+    globalThis.fetch = (async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('generativelanguage.googleapis.com')) {
+        calls.push('gemini');
+        // Simulate a hung upstream request that respects AbortSignal
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        });
+      }
+      calls.push('groq');
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'cadangan groq berhasil' } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const started = Date.now();
+    const reply = await assistantRotatedTextChat([{ role: 'user', content: 'cari tas' }], { timeoutMs: 3_600 });
+    const elapsed = Date.now() - started;
+
+    assert.equal(reply, 'cadangan groq berhasil');
+    assert.deepEqual(calls, ['gemini', 'groq']);
+    assert.equal(elapsed < 3_500, true, `expected shared deadline under 3500ms, got ${elapsed}ms`);
+  } finally {
+    globalThis.fetch = origFetch;
+    groq.resetPool();
+    gemini.resetPool();
+    restore();
+  }
+});
+
+test('rotatedVision preserves Groq-first order and fails over to Gemini Vision on 429', async () => {
+  const { groq } = await import('./groq');
+  const { gemini } = await import('./gemini');
+  const { rotatedVision } = await import('./text-router');
+  const restore = saveEnv([
+    'GROQ_API_KEY',
+    'GROQ_API_KEYS',
+    'GROQ_API_KEY_1',
+    'GEMINI_API_KEY',
+    'GEMINI_API_KEYS',
+    'GEMINI_API_KEY_1',
+  ]);
+  const origFetch = globalThis.fetch;
+
+  try {
+    delete process.env.GROQ_API_KEY;
+    delete process.env.GROQ_API_KEYS;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_API_KEYS;
+    process.env.GROQ_API_KEY_1 = 'gsk_vision_111111111';
+    process.env.GEMINI_API_KEY_1 = 'AIzaVision1111111111';
+    groq.resetPool();
+    gemini.resetPool();
+
+    const calls: string[] = [];
+    globalThis.fetch = (async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('api.groq.com')) {
+        calls.push('groq');
+        return new Response(JSON.stringify({ error: { message: 'rate limit' } }), {
+          status: 429,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      calls.push('gemini');
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { role: 'model', parts: [{ text: '{"cat":"plastik","item":"Botol"}' }] } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const out = await rotatedVision('data:image/jpeg;base64,AAAA', 'identifikasi');
+    assert.equal(out.provider, 'Gemini');
+    assert.equal(out.text, '{"cat":"plastik","item":"Botol"}');
+    assert.equal(calls[0], 'groq');
+    assert.equal(calls[calls.length - 1], 'gemini');
+
+    // Immediate failover when Groq returns 401 auth error
+    calls.length = 0;
+    groq.resetPool();
+    gemini.resetPool();
+    globalThis.fetch = (async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('api.groq.com')) {
+        calls.push('groq');
+        return new Response(JSON.stringify({ error: { message: 'Invalid API Key' } }), {
+          status: 401,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      calls.push('gemini');
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { role: 'model', parts: [{ text: '{"cat":"kain","item":"Kaus"}' }] } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const out401 = await rotatedVision('data:image/jpeg;base64,AAAA', 'identifikasi');
+    assert.equal(out401.provider, 'Gemini');
+    assert.deepEqual(calls, ['groq', 'gemini']);
+  } finally {
+    globalThis.fetch = origFetch;
+    groq.resetPool();
+    gemini.resetPool();
+    restore();
+  }
+});
+

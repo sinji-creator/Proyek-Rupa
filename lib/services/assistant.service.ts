@@ -17,8 +17,8 @@ export { SUGGESTIONS, compareRows };
 
 const S = () => useChat.getState();
 
-/** Server menjawab ≤ 10 detik; ini batas aman kalau jaringan macet. */
-const CLIENT_TIMEOUT_MS = 12_000;
+/** Server menjawab ≤ 9.5 detik; beri ruang aman untuk cold start dan rotasi key. */
+const CLIENT_TIMEOUT_MS = 20_000;
 const ERR_NETWORK = 'Asisten belum bisa menjawab. Periksa koneksimu lalu coba lagi.';
 const ERR_CANCELLED = 'Jawaban dibatalkan karena percakapan ditutup atau diganti.';
 
@@ -102,10 +102,17 @@ export const assistantService = {
     const ctrl = new AbortController();
     inflight = { ctrl, conv, text };
     const timer = setTimeout(() => ctrl.abort(), CLIENT_TIMEOUT_MS);
-    const body = { mode: c.mode, text, history: historyOf(c.convs[conv]?.msgs || []), ctx: c.ctx, compare: c.compare, hidden: db().hidden };
+    const safeHidden = (db().hidden || []).filter((id) => /^p\d{1,4}$/.test(id)).slice(0, 200);
+    const body = { mode: c.mode, text, history: historyOf(c.convs[conv]?.msgs || []), ctx: c.ctx, compare: c.compare, hidden: safeHidden };
     let res: AssistantReply;
     try {
-      res = await requestReply(body, ctrl.signal);
+      try {
+        res = await requestReply(body, ctrl.signal);
+      } catch {
+        if (ctrl.signal.aborted) throw new Error('aborted');
+        await new Promise((r) => setTimeout(r, 250));
+        res = await requestReply(body, ctrl.signal);
+      }
     } catch {
       res = { msg: errorMsg(text, ERR_NETWORK) };
     } finally {

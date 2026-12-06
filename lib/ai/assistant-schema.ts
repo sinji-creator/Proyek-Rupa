@@ -101,11 +101,21 @@ export const GuideSchema = z.object({
 });
 export type Guide = z.infer<typeof GuideSchema>;
 
-/** JSON.parse yang tidak melempar. */
+/** JSON.parse yang tidak melempar dan toleran terhadap pagar markdown ```json. */
 export function parseJson(raw: string): unknown {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return undefined;
   try {
-    return JSON.parse(raw);
+    return JSON.parse(trimmed);
   } catch {
+    const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+    if (fenced?.[1]) {
+      try {
+        return JSON.parse(fenced[1]);
+      } catch {
+        return undefined;
+      }
+    }
     return undefined;
   }
 }
