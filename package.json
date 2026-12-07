@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev -p 3000 -H 0.0.0.0",
-    "build": "prisma generate && next build",
+    "build": "prisma generate && prisma db push && npx prisma db seed && next build",
     "start": "next start",
     "lint": "eslint",
     "qa:screens": "node qa/screenshots.mjs http://localhost:3100",
